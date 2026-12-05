@@ -1,7 +1,7 @@
 (() => {
   const maxFile = 1024 * 1024;
   const maxImage = 5 * maxFile;
-  const maxExcerpt = 4000;
+  const maxExcerpt = 1024 * 1024;
 
   document.querySelectorAll("[data-incident-paste]").forEach((button) => {
     if (typeof DataTransfer !== "function") return;
@@ -65,8 +65,8 @@
       const selected = preview.value.slice(preview.selectionStart, preview.selectionEnd);
       if (!selected.trim()) {
         status.textContent = "Сначала выделите нужные строки.";
-      } else if (selected.length > maxExcerpt) {
-        status.textContent = "Выделите фрагмент до 4000 символов.";
+      } else if (new TextEncoder().encode(selected).length > maxExcerpt) {
+        status.textContent = "Выделите фрагмент до 1 МиБ.";
       } else {
         excerpt.value = selected;
         status.textContent = "Фрагмент перенесён в поле. Проверьте его перед сохранением.";

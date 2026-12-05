@@ -29,6 +29,7 @@ from core import (
     incident_draft,
     incident_history,
     inline_evidence,
+    log_intake,
     loki_retention,
     reference_codes,
     runbook,
@@ -595,6 +596,59 @@ def render_incidents(
     )
 
 
+def log_review_page(request, *, report=None, guidance="", error="", status=200):
+    return templates.TemplateResponse(
+        request=request,
+        name="log_review.html",
+        context={
+            "csrf_token": app.state.csrf_token, "report": report, "guidance": guidance,
+            "error": error,
+        },
+        status_code=status,
+    )
+
+
+@app.get("/log-review")
+def log_review(request: Request):
+    if not incident_draft.settings():
+        raise HTTPException(status_code=404, detail="Локальная модель не подключена.")
+    return log_review_page(request)
+
+
+@app.post("/log-review")
+async def review_uploaded_log(request: Request):
+    config = incident_draft.settings()
+    if not config:
+        raise HTTPException(status_code=404, detail="Локальная модель не подключена.")
+    async with request.form(max_files=1, max_fields=3) as form:
+        validate_csrf(form)
+        upload = form.get("file")
+        text = form_text(form, "log")
+        try:
+            if isinstance(upload, UploadFile) and upload.filename:
+                if text:
+                    raise ValueError("Добавьте либо текст, либо один файл.")
+                data = await upload.read(log_intake.MAX_LOG_BYTES + 1)
+                if len(data) > log_intake.MAX_LOG_BYTES:
+                    raise ValueError("Файл больше 1 МиБ. Разделите его на части.")
+                text = data.decode("utf-8-sig")
+            report = await run_in_threadpool(log_intake.report, INCIDENT_DB, text)
+        except UnicodeDecodeError:
+            return log_review_page(
+                request, error="Не удалось прочитать файл как UTF-8.", status=400
+            )
+        except ValueError as exc:
+            return log_review_page(request, error=str(exc), status=400)
+        except (OSError, sqlite3.Error):
+            return log_review_page(request, error="Не удалось открыть историю кейсов.", status=503)
+
+    try:
+        guidance = await run_in_threadpool(incident_draft.triage_upload, config, text, report)
+    except ValueError as exc:
+        return log_review_page(request, report=report, error=str(exc), status=502)
+    return log_review_page(request, report=report, guidance=guidance)
+
+
 @app.get("/incidents")
 def incidents_page(request: Request, inc: str = ""):
     try:
@@ -675,7 +729,7 @@ async def incidents_link_evidence(request: Request):
     incident = ""
     source, link, call_uuid = (form_text(form, key) for key in ("source", "source_link", "uuid"))
     action = form_text(form, "action")
-    excerpt = form_text(form, "excerpt")[:4001]
+    excerpt = form_text(form, "excerpt")
     result, error = "", ""
     selected_id = None
     recommendation_label = "Рекомендация модели"
@@ -737,7 +791,7 @@ async def incidents_link_evidence(request: Request):
             "link": link, "call_uuid": call_uuid, "logs": logs, "selected_id": selected_id,
             "result": result, "error": error, "draft_available": config is not None,
             "recommendation_label": recommendation_label,
-            "pending_excerpt": excerpt[:4000] if error and action == "save" else "",
+            "pending_excerpt": excerpt if error and action == "save" else "",
         },
         status_code=status_code,
     )
@@ -765,6 +819,20 @@ async def incidents_attachment(request: Request, check_id: int):
                 request, incident=incident, error="Не удалось сохранить вложение.", status_code=503
             )
     return RedirectResponse(f"/incidents?inc={incident}#check-{check_id}", status_code=303)
+
+
+@app.get("/incidents/log/{attachment_id}")
+def incidents_full_log(attachment_id: int, inc: str = ""):
+    try:
+        incident = diagnostic_cases.lookup(INCIDENT_DB, inc)
+        value = incident_attachments.read_log(INCIDENT_DB, incident, attachment_id)
+    except ValueError:
+        value = None
+    except (OSError, sqlite3.Error) as error:
+        raise HTTPException(status_code=503, detail="Не удалось открыть лог.") from error
+    if value is None:
+        raise HTTPException(status_code=404, detail="Лог не найден.")
+    return PlainTextResponse(value)
 
 
 @app.get("/incidents/check/{check_id}/attachment/{attachment_id}/image")

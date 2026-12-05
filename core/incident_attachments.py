@@ -7,6 +7,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 
 from core.incident_history import _connect, _field
 
+MAX_LOG_BYTES = 1024 * 1024
 IMAGE_MAX_BYTES = 5 * 1024 * 1024
 IMAGE_MAX_PIXELS = 12_000_000
 IMAGE_FORMATS = ("PNG", "JPEG", "WEBP")
@@ -40,9 +41,32 @@ def normalized_image(data):
         raise ValueError("Откройте корректный скрин в PNG, JPEG или WebP.") from exc
 
 
+def validate_excerpt(value, *, required=False):
+    if required and not value.strip():
+        raise ValueError("Добавьте текст лога.")
+    if "\0" in value or len(value.encode("utf-8")) > MAX_LOG_BYTES:
+        raise ValueError("Нужен текст UTF-8 до 1 МиБ. Больший файл разделите на части.")
+    return value
+
+
+def read_log(path, incident, attachment_id):
+    if not Path(path).exists():
+        return None
+    with _connect(path) as conn:
+        if not _has_table(conn):
+            return None
+        row = conn.execute(
+            """SELECT a.excerpt FROM incident_attachments AS a
+               JOIN incident_checks AS c ON c.id = a.check_id
+               WHERE c.incident = ? AND a.id = ? AND a.kind = 'log'""",
+            (incident, attachment_id),
+        ).fetchone()
+        return row["excerpt"] if row else None
+
+
 def add(path, incident, check_id, *, caption="", excerpt="", data=None):
     caption = _field(caption, 240, "Подпись")
-    excerpt = _field(excerpt, 4000, "Фрагмент лога")
+    excerpt = validate_excerpt(excerpt)
     if (data is None and not excerpt) or (data is not None and excerpt):
         raise ValueError("Добавьте либо один скрин, либо фрагмент лога.")
     image = normalized_image(data) if data is not None else b""

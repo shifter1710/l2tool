@@ -1,0 +1,48 @@
+{% extends "_base.html" %}
+{% block title %}Разбор логов — l2tool{% endblock %}
+{% block skip_target %}#log-review-form{% endblock %}
+{% block content %}
+  <header class="section-heading">
+    <div><p class="eyebrow">Локальная модель</p><h1>Разбор логов</h1></div>
+  </header>
+  {% if error %}<p class="alert alert-warning" role="alert">{{ error }}</p>{% endif %}
+  <section class="panel">
+    <form id="log-review-form" method="post" action="/log-review" enctype="multipart/form-data">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <p>Загрузите текстовый файл UTF-8 до 1 МиБ или вставьте текст. Поиск совпадений идёт
+         по локальным кейсам; разбор не создаёт и не объединяет кейсы.</p>
+      <label><span>Файл лога или история звонков</span>
+        <input type="file" name="file" accept=".txt,.log,.json,.jsonl,text/plain,application/json">
+      </label>
+      <label><span>Или вставьте текст</span><textarea name="log" rows="5"></textarea></label>
+      <button type="submit">Разобрать и сопоставить</button>
+    </form>
+  </section>
+  {% if report %}
+    <section class="panel log-review-results">
+      <h2>Совпадения в локальной истории</h2>
+      <p>Распознано записей: {{ report.total }}. С совпадениями: {{ report.matched }}.</p>
+      {% if report.rows|length < report.total %}<p>Показаны первые {{ report.rows|length }} по приоритету.</p>{% endif %}
+      {% if report.truncated_cases %}<p>Проверены последние 3000 результатов диагностики.</p>{% endif %}
+      {% if guidance %}
+        <h3>Что выделила модель</h3>
+        <p class="incident-note">{{ guidance }}</p>
+      {% endif %}
+      {% for row in report.rows %}
+        <article class="service-card">
+          <h3>Строка или запись {{ row.line }}</h3>
+          {% if row.utc %}<p>Время UTC: {{ row.utc }}</p>{% endif %}
+          {% if row.phones %}<p>Участники: {{ row.phones|join(' · ') }}</p>{% endif %}
+          {% if row.level %}<p>Сигнал: {{ row.level }}</p>{% endif %}
+          {% if row.uuids %}<p>UUID звонка: <code>{{ row.uuids|join(', ') }}</code></p>{% endif %}
+          {% if row.loki_state == "expired" %}<p>Вне настроенного срока хранения Loki.</p>{% endif %}
+          {% for match in row.matches %}
+            <p><a href="/incidents?inc={{ match.id }}">Открыть {{ match.label }}</a> · {{ match.reason }}</p>
+          {% else %}
+            <p>Совпадение не подтверждено.</p>
+          {% endfor %}
+        </article>
+      {% endfor %}
+    </section>
+  {% endif %}
+{% endblock %}

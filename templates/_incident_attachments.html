@@ -14,7 +14,10 @@
           {% else %}
             <details>
               <summary><strong>Фрагмент лога</strong>{% if item.caption %} · {{ item.caption }}{% endif %}</summary>
-              <pre class="incident-excerpt">{{ item.excerpt }}</pre>
+              <pre class="incident-excerpt">{{ item.excerpt[:6000] }}</pre>
+              {% if item.excerpt|length > 6000 %}
+                <a href="/incidents/log/{{ item.id }}?inc={{ incident }}" target="_blank" rel="noopener">Открыть лог целиком</a>
+              {% endif %}
             </details>
           {% endif %}
           <form method="post" action="/incidents/check/{{ check.id }}/attachment/{{ item.id }}/delete">
@@ -63,8 +66,8 @@
           <p data-incident-log-status aria-live="polite"></p>
         </div>
         <label><span>Что подтверждает фрагмент</span><input name="caption" maxlength="240"></label>
-        <label><span>Фрагмент · до 4000 символов</span>
-          <textarea name="excerpt" rows="4" maxlength="4000" required></textarea>
+        <label><span>Лог или фрагмент · до 1 МиБ</span>
+          <textarea name="excerpt" rows="4" required></textarea>
         </label>
         <button type="submit" class="secondary-button">Сохранить фрагмент</button>
       </form>

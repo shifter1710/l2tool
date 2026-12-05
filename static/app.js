@@ -5,6 +5,7 @@
   const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   const pendingLabels = {
+    "/log-review": "Разбираем файл и ищем совпадения…",
     "/analyze": "Разбираем заявку…",
     "/secondary": "Запускаем второй этап…",
     "/call-history": "Строим ссылки по звонкам…",

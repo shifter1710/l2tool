@@ -16,7 +16,10 @@
       {% for log in logs %}
         <details class="link-excerpt"{% if loop.first or log.id == selected_id %} open{% endif %}>
           <summary>{{ log.caption or "Фрагмент лога" }}</summary>
-          <pre class="incident-excerpt">{{ log.excerpt }}</pre>
+          <pre class="incident-excerpt">{{ log.excerpt[:6000] }}</pre>
+          {% if log.excerpt|length > 6000 %}
+            <a href="/incidents/log/{{ log.id }}?inc={{ incident }}" target="_blank" rel="noopener">Открыть лог целиком</a>
+          {% endif %}
           {% set candidates = call_candidates(log.excerpt) %}
           {% if candidates %}
             <p>UUID из поля звонка. Сверьте, что он относится к нужному событию.</p>
@@ -50,8 +53,8 @@
       <form method="post" action="/incidents/link-evidence" data-evidence-form>
         {{ scope(csrf_token, incident, source, link, call_uuid) }}
         <input type="hidden" name="action" value="save">
-        <label><span>Вставьте нужные строки · до 4000 символов</span>
-          <textarea name="excerpt" rows="3" maxlength="4000" required>{{ pending_excerpt }}</textarea>
+        <label><span>Вставьте строки или весь текст лога · до 1 МиБ</span>
+          <textarea name="excerpt" rows="3" required>{{ pending_excerpt }}</textarea>
         </label>
         <button type="submit" class="secondary-button">Сохранить фрагмент</button>
         <span data-evidence-status role="status"></span>

@@ -53,7 +53,7 @@ def _source(conn, incident, source, link, call_uuid):
 
 
 def add(path, incident, source, link, call_uuid, excerpt):
-    excerpt = incident_history._field(excerpt, 4000, "Фрагмент лога", required=True)
+    excerpt = incident_attachments.validate_excerpt(excerpt, required=True)
     if not Path(path).exists():
         raise ValueError("Сначала сохраните диагностику.")
     with incident_history._connect(path) as conn:

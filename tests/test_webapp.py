@@ -1819,7 +1819,10 @@ def test_incident_attachments_are_scoped_and_excluded_from_summary(tmp_path, mon
     ).status_code == 303
     attach = "/incidents/check/1/attachment"
     assert request("GET", "/incidents?inc=INC000123").status_code == 200
-    assert request("POST", attach, data={**fields, "excerpt": "x" * 4001}).status_code == 400
+    oversized = request(
+        "POST", attach, data={**fields, "excerpt": "x" * (webapp.log_intake.MAX_LOG_BYTES + 1)}
+    )
+    assert oversized.status_code == 400
     assert request(
         "POST", attach, data={**fields, "inc": "INC000124", "excerpt": "wrong"}
     ).status_code == 400
@@ -2074,3 +2077,59 @@ def test_inline_log_belongs_to_one_link_and_optional_model_reads_only_selected(m
     assert len(saved) == 1
     assert saved[0]["status"] == "found"
     assert saved[0]["id"] == match["check_id"]
+
+
+def test_log_review_compares_uploaded_call_history_and_does_not_create_cases(monkeypatch):
+    monkeypatch.delenv("L2TOOL_LLM_PORT", raising=False)
+    monkeypatch.delenv("L2TOOL_LLM_MODEL", raising=False)
+    assert 'href="/log-review"' not in request("GET", "/").text
+    assert request("GET", "/log-review").status_code == 404
+
+    token = webapp.app.state.csrf_token
+    ticket = valid_ticket()
+    case = request("POST", "/analyze", data={
+        "csrf_token": token, "product": "recording", "ticket_text": ticket,
+    })
+    key = re.search(r'data-local-case="(L2-[A-F0-9]{16})"', case.text)[1]
+    phones = re.findall(r"\b\d{11}\b", ticket)[1:]
+    header = "03.09.2026 14:30:10-14:30:20 (0:00:10)"
+    file = (header + "\n" + " → ".join(phones)).encode("utf-8")
+
+    monkeypatch.setenv("L2TOOL_LLM_PORT", "8080")
+    monkeypatch.setenv("L2TOOL_LLM_MODEL", uuid4().hex)
+    assert 'href="/log-review"' in request("GET", "/").text
+
+    def model(config, text, report):
+        assert report["total"] == report["matched"] == 1
+        assert report["rows"][0]["matches"][0]["id"] == key
+        return "Проверьте совпадение по времени."
+
+    monkeypatch.setattr(webapp.incident_draft, "triage_upload", model)
+    response = request("POST", "/log-review", data={"csrf_token": token},
+                       files={"file": ("input.txt", file)})
+    assert response.status_code == 200
+    assert "Участники и время (±2 мин)" in response.text
+    assert f"/incidents?inc={key}" in response.text
+    assert "Что выделила модель" in response.text
+    assert not any(phone in response.text for phone in phones)
+    assert len(webapp.diagnostic_cases.recent(webapp.INCIDENT_DB)) == 1
+
+
+def test_long_inline_log_is_saved_and_retained_in_full():
+    token = webapp.app.state.csrf_token
+    parsed = request("POST", "/analyze", data={
+        "csrf_token": token, "product": "recording", "ticket_text": valid_ticket(),
+    })
+    block = re.search(r'data-evidence-form>(.*?)</form>', parsed.text, re.S)[1]
+    scope = {
+        name: unescape(value)
+        for name, value in re.findall(r'name="([^"]+)" value="([^"]*)"', block)
+    }
+    log = "trace\n" * 1500 + uuid4().hex
+    response = request("POST", "/incidents/link-evidence", data={**scope, "excerpt": log},
+                       headers={"X-Requested-With": "XMLHttpRequest"})
+    assert response.status_code == 200
+    link = re.search(r'href="(/incidents/log/\d+\?inc=[^"]+)"', response.text)[1]
+    assert request("GET", link).text == log
+    assert log[-32:] not in response.text
+    assert request("GET", link.split("?")[0] + "?inc=INC999").status_code == 404

@@ -1040,3 +1040,7 @@ details[open] > summary .chevron { transform: rotate(180deg); }
 .link-recommendation { margin-block: var(--space-2); }
 [data-prefill-call-uuid] { display: none; }
 body:has(.uuid-form) [data-prefill-call-uuid] { display: inline-flex; }
+
+.quiet-log-review { color: var(--text-muted); font-size: var(--text-sm); }
+.log-review-results { margin-top: var(--space-4); }
+.log-review-results .service-card + .service-card { margin-top: var(--space-2); }

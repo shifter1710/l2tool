@@ -46,6 +46,7 @@
           </label>
 
           <div class="form-actions">
+            {% if draft_available %}<a class="quiet-log-review" href="/log-review">Разобрать логи</a>{% endif %}
             <button type="submit">Разобрать заявку <span aria-hidden="true">→</span></button>
           </div>
         </form>
