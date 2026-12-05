@@ -4,6 +4,7 @@ import json
 import os
 from http.client import HTTPConnection, HTTPException
 
+from core import loki_retention
 from core.incident_history import STATUSES
 from core.inline_evidence import mask_unverified_uuids
 
@@ -38,11 +39,28 @@ def make_draft(config, checks):
         }
         for check in checks
     ]
-    return _complete(config, SYSTEM_PROMPT, data)
+    days = loki_retention.days_label(loki_retention.retention_days())
+    prompt = SYSTEM_PROMPT + (
+        f" Loki хранит логи {days}. Не советуй искать там события старше срока; "
+        "если возраст неизвестен, не утверждай, что логи доступны."
+    )
+    return _complete(config, prompt, data)
 
 
-def recommend(config, source, excerpt, candidates):
+def recommend(config, source, excerpt, candidates, *, retention=None):
+    policy = retention or loki_retention.assess([])
+    rule = loki_retention.recommendation_rule(policy)
+    if policy["state"] == "expired":
+        return rule + (
+            " Сверьте UUID по сохранённому фрагменту или проверьте другой настроенный источник,"
+            " только если у него ещё есть данные за нужное время."
+        )
+
     prompt = (
+        f"Правило хранения, рассчитанное приложением: {rule} "
+        f"Граница хранения Loki: {policy['cutoff']}. "
+        "Если дата неизвестна, не предлагай поиск в Loki до сверки даты. "
+        "Пропуск в Loki не доказывает отсутствие звонка или записи. "
         "Предложи на русском до трёх действий для диагностики по фрагменту лога. "
         "Поясни, на каком наблюдении основана рекомендация. "
         "Отличай гипотезу от факта, не придумывай названия источников или UUID. "
@@ -54,7 +72,8 @@ def recommend(config, source, excerpt, candidates):
     response = _complete(config, prompt, {
         "источник": source, "фрагмент": excerpt, "кандидаты UUID звонка": candidates,
     })
-    return mask_unverified_uuids(response, candidates)
+    response = mask_unverified_uuids(response, candidates)
+    return f"{rule}\n\n{response}" if policy["state"] != "within_window" else response
 
 
 def _complete(config, prompt, data):

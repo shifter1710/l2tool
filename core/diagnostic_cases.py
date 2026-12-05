@@ -120,6 +120,7 @@ def remember(path, case_hint, text, views, *, continuation=False, decision=""):
                     "status": view["status_title"],
                     "facts": view["case_summary_text"],
                     "call_uuid": view["call_uuid"],
+                    "loki_event_bounds": view["loki_event_bounds"],
                     "services": _persistable_services(view["services"]),
                 },
                 ensure_ascii=False,

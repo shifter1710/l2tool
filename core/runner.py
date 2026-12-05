@@ -5,10 +5,9 @@
 """
 
 from dataclasses import dataclass, field
-from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from core import call_history, parser
+from core import call_history, loki_retention, parser
 from core.config import optional_value
 from core.dynamic_sources import build_source_links, load_store
 from core.parser import is_empty_phone_value
@@ -20,7 +19,6 @@ from services.registry import service_modules, service_titles
 
 DEFAULT_OPEN = "zapis,bff,myconnect,myconnect_call"
 DEFAULT_WINDOW = 60
-LOKI_RETENTION_DAYS = 5
 CALL_HISTORY_MAX_CALLS = 50
 
 MODULES = service_modules()
@@ -234,33 +232,17 @@ def _parsed_context_warnings(ctx):
 
 
 def format_loki_retention_warning(ctx, now=None):
-    event_date = ctx.get("event_date")
-    event_time = ctx.get("event_time")
-
-    if not event_date and not event_time:
-        return []
-
-    try:
-        retention_days = int(optional_value("defaults.loki_retention_days", LOKI_RETENTION_DAYS))
-    except (TypeError, ValueError):
-        retention_days = LOKI_RETENTION_DAYS
-
-    tz = ZoneInfo(ctx.get("tz", "Europe/Moscow"))
-    current = now or datetime.now(tz)
-    if current.tzinfo is None:
-        current = current.replace(tzinfo=tz)
-    else:
-        current = current.astimezone(tz)
-
-    if event_time:
-        event_date = event_time.date()
-
-    if event_date and (current.date() - event_date).days > retention_days:
+    if now is not None and now.tzinfo is None:
+        now = now.replace(tzinfo=ZoneInfo(ctx.get("tz") or "Europe/Moscow"))
+    policy = loki_retention.assess(loki_retention.event_bounds(ctx), now)
+    days = loki_retention.days_label(policy["days"])
+    if policy["state"] == "expired":
         return [
-            "[WARN] Loki хранит логи только 5 дней. "
+            f"[WARN] Loki хранит логи только {days}. "
             "По Grafana/Loki данные могут быть уже недоступны."
         ]
-
+    if policy["state"] == "partial":
+        return [f"[WARN] Loki хранит логи только {days}. Часть периода уже вне срока хранения."]
     return []
 
 

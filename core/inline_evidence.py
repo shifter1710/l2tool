@@ -4,7 +4,7 @@ import json
 import re
 from pathlib import Path
 
-from core import diagnostic_cases, incident_attachments, incident_history
+from core import diagnostic_cases, incident_attachments, incident_history, loki_retention
 
 _UUID_TEXT = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
 UUID_TOKEN = re.compile(rf"(?<![0-9a-f]){_UUID_TEXT}(?![0-9a-f])", re.IGNORECASE)
@@ -27,7 +27,7 @@ def mask_unverified_uuids(response, candidates):
     )
 
 
-def _source(conn, incident, source, link, call_uuid):
+def _sources(conn, incident, source, link, call_uuid):
     if not diagnostic_cases._has_cases(conn) or not diagnostic_cases.safe_source_link(link):
         raise ValueError("Ссылка не найдена в этом кейсе.")
     runs = conn.execute(
@@ -42,8 +42,14 @@ def _source(conn, incident, source, link, call_uuid):
                 continue
             for item in service["links"]:
                 if item["url"] == link:
-                    return item["window"]
-    raise ValueError("Ссылка не найдена в этом кейсе.")
+                    yield item["window"], loki_retention.saved_bounds(run)
+
+
+def _source(conn, incident, source, link, call_uuid):
+    matched = next(_sources(conn, incident, source, link, call_uuid), None)
+    if matched is None:
+        raise ValueError("Ссылка не найдена в этом кейсе.")
+    return matched
 
 
 def add(path, incident, source, link, call_uuid, excerpt):
@@ -53,7 +59,7 @@ def add(path, incident, source, link, call_uuid, excerpt):
     with incident_history._connect(path) as conn:
         conn.executescript(incident_attachments.SCHEMA)
         conn.execute("BEGIN IMMEDIATE")
-        window = _source(conn, incident, source, link, call_uuid)
+        window, _ = _source(conn, incident, source, link, call_uuid)
         incident_history._ensure_source_column(conn)
         check = conn.execute(
             """SELECT id FROM incident_checks
@@ -79,6 +85,18 @@ def add(path, incident, source, link, call_uuid, excerpt):
                VALUES (?, 'log', '', ?, X'')""",
             (check_id, excerpt),
         )
+
+
+def retention(path, incident, source, link, call_uuid):
+    with incident_history._connect(path) as conn:
+        matches = list(_sources(conn, incident, source, link, call_uuid))
+    if not matches:
+        raise ValueError("Ссылка не найдена в этом кейсе.")
+    windows = [bounds for _, bounds in matches]
+    bounds = []
+    if all(len(window) == 2 for window in windows):
+        bounds = [min(window[0] for window in windows), max(window[1] for window in windows)]
+    return loki_retention.assess(bounds)
 
 
 def grouped(path, incident):

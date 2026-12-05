@@ -29,6 +29,7 @@ from core import (
     incident_draft,
     incident_history,
     inline_evidence,
+    loki_retention,
     reference_codes,
     runbook,
 )
@@ -424,6 +425,7 @@ def result_view(result: RunResult, title, product=None):
         }.get(result.status, result.status),
         "fields": parsed_fields(ctx),
         "call_uuid": ctx.get("call_uuid"),
+        "loki_event_bounds": loki_retention.event_bounds(ctx),
         "case_summary_text": "\n".join(
             f"{label}: {value}" for label, value in case_summary_fields(ctx, product)
         ),
@@ -676,6 +678,7 @@ async def incidents_link_evidence(request: Request):
     excerpt = form_text(form, "excerpt")[:4001]
     result, error = "", ""
     selected_id = None
+    recommendation_label = "Рекомендация модели"
     status_code = 200
     logs = []
     config = incident_draft.settings()
@@ -699,9 +702,15 @@ async def incidents_link_evidence(request: Request):
                 raise ValueError("Фрагмент не найден у этой ссылки.")
             selected_id = selected["id"]
             candidates = inline_evidence.call_candidates(selected["excerpt"])
+            retention = await run_in_threadpool(
+                inline_evidence.retention, INCIDENT_DB, incident, source, link, call_uuid,
+            )
+            if retention["state"] == "expired":
+                recommendation_label = "Срок хранения Loki"
             try:
                 result = await run_in_threadpool(
                     incident_draft.recommend, config, source, selected["excerpt"], candidates,
+                    retention=retention,
                 )
             except ValueError as exc:
                 error, status_code = str(exc), 502
@@ -727,6 +736,7 @@ async def incidents_link_evidence(request: Request):
             "csrf_token": app.state.csrf_token, "incident": incident, "source": source,
             "link": link, "call_uuid": call_uuid, "logs": logs, "selected_id": selected_id,
             "result": result, "error": error, "draft_available": config is not None,
+            "recommendation_label": recommendation_label,
             "pending_excerpt": excerpt[:4000] if error and action == "save" else "",
         },
         status_code=status_code,

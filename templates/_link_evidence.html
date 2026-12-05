@@ -7,7 +7,8 @@
 {% endmacro %}
 
 {% macro link_evidence(csrf_token, incident, source, link, call_uuid, logs,
-                     draft_available, selected_id=none, result="", error="", pending_excerpt="") %}
+                     draft_available, selected_id=none, result="", error="", pending_excerpt="",
+                     recommendation_label="Рекомендация модели") %}
   <div class="link-evidence" data-link-evidence>
     <details{% if logs or error or result %} open{% endif %}>
       <summary>Логи к ссылке{% if logs %} · {{ logs|length }}{% endif %}</summary>
@@ -40,7 +41,7 @@
           {% endif %}
           {% if result and log.id == selected_id %}
             <div class="link-recommendation" role="status">
-              <strong>Рекомендация модели</strong>
+              <strong>{{ recommendation_label }}</strong>
               <p class="incident-note">{{ result }}</p>
             </div>
           {% endif %}

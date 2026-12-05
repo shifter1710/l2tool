@@ -2,6 +2,7 @@ import asyncio
 import io
 import json
 import re
+from datetime import datetime, timezone
 from html import unescape
 from types import SimpleNamespace
 from urllib.parse import urlencode
@@ -1994,6 +1995,11 @@ def test_new_search_can_match_previously_stored_description_fingerprint():
 
 
 def test_inline_log_belongs_to_one_link_and_optional_model_reads_only_selected(monkeypatch):
+    assess = webapp.loki_retention.assess
+    recent = datetime(2026, 9, 4, tzinfo=timezone.utc)
+    monkeypatch.setattr(
+        webapp.loki_retention, "assess", lambda bounds, now=None: assess(bounds, now or recent)
+    )
     monkeypatch.delenv("L2TOOL_LLM_PORT", raising=False)
     monkeypatch.delenv("L2TOOL_LLM_MODEL", raising=False)
     token = webapp.app.state.csrf_token
@@ -2048,6 +2054,17 @@ def test_inline_log_belongs_to_one_link_and_optional_model_reads_only_selected(m
     assert "UUID не подтверждён фрагментом" in output.text
     assert len(called) == 1
     assert "Рекомендация модели" not in request("GET", f"/incidents?inc={case}").text
+
+    later = datetime(2026, 9, 10, tzinfo=timezone.utc)
+    monkeypatch.setattr(
+        webapp.loki_retention, "assess", lambda bounds, now=None: assess(bounds, now or later)
+    )
+    expired = request("POST", "/incidents/link-evidence", data=recommend, headers=headers)
+    assert expired.status_code == 200
+    assert "Срок хранения Loki" in expired.text
+    assert "Loki хранит логи 5 дней" in expired.text
+    assert "искать его в Loki не нужно" in expired.text
+    assert len(called) == 1
 
     complete_check = request("POST", "/incidents/check", data={
         key: value for key, value in {**scope, "status": "found"}.items() if key != "action"
