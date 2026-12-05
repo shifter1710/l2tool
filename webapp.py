@@ -1385,8 +1385,11 @@ async def save_case_context(form_data, text, views, *, continuation=False):
         key = await run_in_threadpool(
             diagnostic_cases.remember, INCIDENT_DB, form_text(form_data, "case_id"),
             text, views, continuation=continuation,
+            decision=form_text(form_data, "case_decision") if not continuation else "",
         )
         return {"case_id": key}
+    except diagnostic_cases.MatchingDescriptions as match:
+        return {"matching_cases": match.cases}
     except ValueError as error:
         return {"case_notice": str(error)}
     except (OSError, sqlite3.Error):

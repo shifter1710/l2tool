@@ -1929,3 +1929,63 @@ def test_diagnostic_case_links_secondary_and_attachments_without_an_inc():
     assert request("POST", "/incidents/check", data={
         **cid, "source": "Collector", "status": "found",
     }).status_code == 400
+
+
+def test_repeated_description_offers_previous_case_before_saving_another():
+    token = webapp.app.state.csrf_token
+    desc = valid_ticket()
+    form = {"csrf_token": token, "product": "recording", "ticket_text": desc}
+    first = request("POST", "/analyze", data=form)
+    original = re.search(r'data-local-case="(L2-[A-F0-9]{16})"', first.text)[1]
+    assert request("POST", "/incidents/case", data={
+        "csrf_token": token, "inc": original, "external_inc": "INC000123",
+    }).status_code == 303
+    assert request("POST", "/incidents/check", data={
+        "csrf_token": token, "inc": original, "source": "Collector", "status": "found",
+    }).status_code == 303
+
+    inputs = {**form, "ticket_text": desc.replace("\n", "   \r\n")}
+    repeat = request("POST", "/analyze", data=inputs)
+    assert repeat.status_code == 200
+    assert "В истории есть такое описание" in repeat.text
+    assert "Продолжить INC000123" in repeat.text
+    assert "Проверок: 1" in repeat.text
+    assert f'href="/incidents?inc={original}"' in repeat.text
+    assert "data-local-case=" not in repeat.text
+    assert 'action="/incidents/check"' not in repeat.text
+    assert len(webapp.diagnostic_cases.recent(webapp.INCIDENT_DB)) == 1
+
+    same = request(
+        "POST", "/analyze", data={**inputs, "case_decision": original},
+        headers={"X-Requested-With": "XMLHttpRequest"},
+    )
+    assert f'data-local-case="{original}"' in same.text
+    assert len(webapp.diagnostic_cases.recent(webapp.INCIDENT_DB)) == 1
+
+    separate = request("POST", "/analyze", data={**inputs, "case_decision": "new"})
+    second = re.search(r'data-local-case="(L2-[A-F0-9]{16})"', separate.text)[1]
+    assert second != original
+    assert len(webapp.diagnostic_cases.recent(webapp.INCIDENT_DB)) == 2
+    latest = request("POST", "/analyze", data=form)
+    assert f'value="{original}"' in latest.text
+    assert f'value="{second}"' in latest.text
+
+    changed = request("POST", "/analyze", data={
+        **form, "ticket_text": desc + "\nНовое описание", "case_decision": original,
+    })
+    assert "Выбранный кейс больше не совпадает" in changed.text
+    assert len(webapp.diagnostic_cases.recent(webapp.INCIDENT_DB)) == 2
+
+
+def test_new_search_can_match_previously_stored_description_fingerprint():
+    desc = valid_ticket().replace("\n", "   \r\n")
+    form = {"csrf_token": webapp.app.state.csrf_token, "product": "recording", "ticket_text": desc}
+    first = request("POST", "/analyze", data=form)
+    key = re.search(r'data-local-case="(L2-[A-F0-9]{16})"', first.text)[1]
+    with webapp.incident_history._connect(webapp.INCIDENT_DB) as conn:
+        conn.execute(
+            "UPDATE diagnostic_cases SET input_key = ? WHERE id = ?",
+            (webapp.diagnostic_cases._input_key(desc), key),
+        )
+    duplicate = request("POST", "/analyze", data=form)
+    assert f'value="{key}"' in duplicate.text

@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS diagnostic_cases (
     input_key TEXT NOT NULL,
     external_inc TEXT UNIQUE
 );
+CREATE INDEX IF NOT EXISTS diagnostic_case_input_key ON diagnostic_cases(input_key);
 CREATE TABLE IF NOT EXISTS diagnostic_runs (
     id INTEGER PRIMARY KEY,
     case_id TEXT NOT NULL REFERENCES diagnostic_cases(id) ON DELETE CASCADE,
@@ -29,6 +30,14 @@ CREATE TABLE IF NOT EXISTS diagnostic_runs (
     UNIQUE (case_id, payload)
 );
 """
+
+
+class MatchingDescriptions(Exception):
+    """The application must ask whether to continue an existing case."""
+
+    def __init__(self, cases):
+        super().__init__("Найдены кейсы с таким же описанием.")
+        self.cases = cases
 
 
 def lookup(path, value):
@@ -53,10 +62,30 @@ def _input_key(text):
     return hashlib.sha256(text.strip().encode("utf-8")).hexdigest()
 
 
-def remember(path, case_hint, text, views, *, continuation=False):
+def _description_keys(text):
+    normalized = "\n".join(line.rstrip() for line in text.splitlines())
+    return _input_key(normalized), _input_key(text)
+
+
+def _matches(conn, keys):
+    return conn.execute(
+        """SELECT c.id, c.external_inc,
+                  (SELECT max(recorded_at) FROM diagnostic_runs WHERE case_id = c.id) AS last_run,
+                  (SELECT count(*) FROM incident_checks WHERE incident = c.id) AS checks
+           FROM diagnostic_cases AS c WHERE c.input_key IN (?, ?)
+           ORDER BY last_run DESC, c.id DESC LIMIT 10""",
+        keys,
+    ).fetchall()
+
+
+def remember(path, case_hint, text, views, *, continuation=False, decision=""):
     """Save parsed results only; the original description is not stored."""
+    if decision == "new":
+        case_hint = ""
+    elif decision:
+        case_hint = decision
     candidate = case_key(case_hint) if case_hint else None
-    input_key = _input_key(text)
+    keys = _description_keys(text)
     with _connect(path, create=True) as conn:
         conn.executescript(SCHEMA)
         conn.execute("BEGIN IMMEDIATE")
@@ -65,12 +94,22 @@ def remember(path, case_hint, text, views, *, continuation=False):
         ).fetchone()
         if continuation and candidate and row is None:
             raise ValueError("Этот локальный кейс больше не существует. Начните новый разбор.")
-        if row and (continuation or row["input_key"] == input_key):
+        if row and (continuation or row["input_key"] in keys):
             key = row["id"]
+            if not continuation and row["input_key"] != keys[0]:
+                conn.execute(
+                    "UPDATE diagnostic_cases SET input_key = ? WHERE id = ?", (keys[0], key)
+                )
         else:
+            if not continuation and decision != "new":
+                matches = _matches(conn, keys)
+                if matches:
+                    raise MatchingDescriptions(matches)
+                if decision:
+                    raise ValueError("Выбранный кейс больше не совпадает. Запустите разбор заново.")
             key = f"L2-{uuid4().hex[:16].upper()}"
             conn.execute(
-                "INSERT INTO diagnostic_cases (id, input_key) VALUES (?, ?)", (key, input_key)
+                "INSERT INTO diagnostic_cases (id, input_key) VALUES (?, ?)", (key, keys[0])
             )
 
         timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")

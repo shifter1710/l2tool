@@ -1011,3 +1011,12 @@ details[open] > summary .chevron { transform: rotate(180deg); }
 .case-runs > .service-card + .service-card { margin-top: var(--space-2); }
 .case-run-source + .case-run-source { margin-top: var(--space-3); }
 .case-context { margin-block: var(--space-2); }
+
+.case-matches { margin-bottom: var(--space-4); }
+.case-matches fieldset { display: grid; gap: var(--space-2); }
+.case-match-option {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}

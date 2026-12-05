@@ -23,7 +23,7 @@
         </form>
 {% endmacro %}
 
-{% macro service_grid(services, extra_class="", call_uuid="", case_id="") %}
+{% macro service_grid(services, extra_class="", call_uuid="", case_id="", allow_check=true) %}
   <div class="service-list {{ extra_class }}">
     {% for service in services %}
       <article class="service-card">
@@ -50,7 +50,7 @@
             </details>
           </div>
         {% endfor %}
-        {% if not case_id %}{{ check_form(service.title, "", call_uuid) }}{% endif %}
+        {% if allow_check and not case_id %}{{ check_form(service.title, "", call_uuid) }}{% endif %}
       </article>
     {% endfor %}
   </div>
@@ -82,6 +82,38 @@
         Сохранено локально: <a href="/incidents?inc={{ case_id }}">открыть кейс {{ case_id }}</a>.
         Проверки добавляются после выбора результата. <a href="/">Начать новый кейс</a>.
       </p>
+    {% elif matching_cases %}
+      <section class="panel case-matches" aria-labelledby="case-matches-title">
+        <h3 id="case-matches-title">В истории есть такое описание</h3>
+        <p>Откройте прежние проверки или выберите, куда сохранить этот разбор.
+          Новый кейс пока не создан.</p>
+        <form method="post" action="/analyze#result">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="product" value="{{ form.product }}">
+          <input type="hidden" name="window" value="{{ form.window }}">
+          <textarea name="ticket_text" class="hidden-control" aria-hidden="true">{{ form.ticket_text }}</textarea>
+          {% for field, value in form.corrections.items() %}
+            <input type="hidden" name="override_{{ field }}" value="{{ value }}">
+          {% endfor %}
+          <fieldset>
+            <legend>Куда сохранить разбор</legend>
+            {% for match in matching_cases %}
+              <div class="case-match-option">
+                <label class="incident-check-option">
+                  <input type="radio" name="case_decision" value="{{ match.id }}" required>
+                  Продолжить {{ match.external_inc or match.id }}
+                </label>
+                <a href="/incidents?inc={{ match.id }}" target="_blank" rel="noopener">Открыть старый кейс</a>
+                <small>Проверок: {{ match.checks }}{% if match.last_run %} · {{ match.last_run[:10] }}{% endif %}</small>
+              </div>
+            {% endfor %}
+            <label class="incident-check-option">
+              <input type="radio" name="case_decision" value="new" required> Создать отдельный кейс
+            </label>
+          </fieldset>
+          <button type="submit">Сохранить разбор</button>
+        </form>
+      </section>
     {% elif case_notice %}
       <p class="alert alert-warning">{{ case_notice }}</p>
     {% endif %}
@@ -124,7 +156,7 @@
           {% endif %}
         </div>
         {% if result.services %}
-          {{ service_grid(result.services, case_id=case_id|default("")) }}
+          {{ service_grid(result.services, case_id=case_id|default(""), allow_check=not matching_cases) }}
         {% else %}
           <p class="empty-state">Ссылки пока не сформированы. Проверьте поля слева и внесите поправки ниже.</p>
         {% endif %}
@@ -157,6 +189,7 @@
       </div>
     {% endif %}
 
+    {% if not matching_cases %}
     <div class="followup-grid {% if not has_uuid_level %}single-column{% endif %}">
       <section class="panel followup-panel">
         <p class="eyebrow">Поправить разбор</p>
@@ -212,6 +245,7 @@
         </section>
       {% endif %}
     </div>
+    {% endif %}
   </section>
 {% endif %}
 
