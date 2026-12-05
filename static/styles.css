@@ -1006,3 +1006,8 @@ details[open] > summary .chevron { transform: rotate(180deg); }
   overflow: auto;
   font-size: var(--text-xs);
 }
+
+.case-runs { margin-block: var(--space-4); }
+.case-runs > .service-card + .service-card { margin-top: var(--space-2); }
+.case-run-source + .case-run-source { margin-top: var(--space-3); }
+.case-context { margin-block: var(--space-2); }

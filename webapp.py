@@ -24,6 +24,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from core import (
     call_history,
+    diagnostic_cases,
     incident_attachments,
     incident_draft,
     incident_history,
@@ -431,6 +432,8 @@ def result_view(result: RunResult, title, product=None):
                 "platform": platforms.get(module_name),
                 "links": links,
                 "link_labels": ctx.get("service_link_labels", {}).get(module_name, []),
+                "link_windows": [diagnostic_cases.search_window(link) for link in links],
+                "safe_links": [diagnostic_cases.safe_source_link(link) for link in links],
             }
             for module_name, links in result.links_by_module.items()
         ],
@@ -552,10 +555,13 @@ def render_incidents(
 ):
     try:
         checks = incident_history.get_checks(INCIDENT_DB, incident) if incident else []
-        recent = incident_history.recent_incidents(INCIDENT_DB)
+        recent = diagnostic_cases.recent(INCIDENT_DB)
+        if recent is None:
+            recent = incident_history.recent_incidents(INCIDENT_DB)
+        case, runs = diagnostic_cases.details(INCIDENT_DB, incident) if incident else (None, [])
         attachments = incident_attachments.for_incident(INCIDENT_DB, incident) if checks else {}
     except (OSError, sqlite3.Error):
-        checks, recent, attachments = [], [], {}
+        checks, recent, attachments, case, runs = [], [], {}, None, []
         error = "Не удалось открыть локальную историю. Проверьте права на каталог приложения."
         status_code = 503
     return templates.TemplateResponse(
@@ -566,11 +572,13 @@ def render_incidents(
             "csrf_token": app.state.csrf_token,
             "incident": incident,
             "checks": checks,
+            "case": case,
+            "runs": runs,
             "attachments": attachments,
             "recent": recent,
             "statuses": incident_history.STATUSES,
             "values": values or {},
-            "summary": incident_history.summary(incident, checks) if checks else "",
+            "summary": diagnostic_cases.summary(incident, case, runs, checks),
             "draft_available": incident_draft.settings() is not None,
             "draft": draft,
             "error": error,
@@ -582,24 +590,46 @@ def render_incidents(
 @app.get("/incidents")
 def incidents_page(request: Request, inc: str = ""):
     try:
-        incident = incident_history.incident_number(inc) if inc else ""
+        incident = diagnostic_cases.lookup(INCIDENT_DB, inc) if inc else ""
     except ValueError as error:
         return render_incidents(request, error=str(error), status_code=400)
     return render_incidents(request, incident=incident)
+
+
+@app.post("/incidents/case")
+async def incidents_update_case(request: Request):
+    form = await request.form()
+    validate_csrf(form)
+    incident = ""
+    try:
+        incident = diagnostic_cases.lookup(INCIDENT_DB, form_text(form, "inc"))
+        if form_text(form, "action") == "delete":
+            await run_in_threadpool(diagnostic_cases.delete, INCIDENT_DB, incident)
+            return RedirectResponse("/incidents", status_code=303)
+        await run_in_threadpool(
+            diagnostic_cases.attach_inc, INCIDENT_DB, incident, form_text(form, "external_inc")
+        )
+    except ValueError as error:
+        return render_incidents(request, incident=incident, error=str(error), status_code=400)
+    except (OSError, sqlite3.Error):
+        return render_incidents(
+            request, incident=incident, error="Не удалось обновить кейс.", status_code=503
+        )
+    return RedirectResponse(f"/incidents?inc={incident}", status_code=303)
 
 
 @app.post("/incidents/check")
 async def incidents_check(request: Request):
     form = await request.form()
     validate_csrf(form)
-    keys = ("source", "uuid", "search_window", "status", "note")
+    keys = ("source", "uuid", "search_window", "status", "note", "source_link")
     values = {key: form_text(form, key) for key in keys}
     inc = form_text(form, "inc")
-    if form_text(form, "action") == "prepare":
-        return render_incidents(request, values=values)
     incident = ""
     try:
-        incident = incident_history.incident_number(inc)
+        incident = diagnostic_cases.lookup(INCIDENT_DB, inc) if inc else ""
+        if form_text(form, "action") == "prepare":
+            return render_incidents(request, incident=incident, values=values)
         incident_history.add_check(INCIDENT_DB, incident, values)
     except ValueError as error:
         return render_incidents(
@@ -619,7 +649,7 @@ async def incidents_delete(request: Request, check_id: int):
     form = await request.form()
     validate_csrf(form)
     try:
-        incident = incident_history.incident_number(form_text(form, "inc"))
+        incident = diagnostic_cases.lookup(INCIDENT_DB, form_text(form, "inc"))
         incident_history.remove_check(INCIDENT_DB, incident, check_id)
     except ValueError as error:
         return render_incidents(request, error=str(error), status_code=400)
@@ -636,7 +666,7 @@ async def incidents_attachment(request: Request, check_id: int):
     async with request.form(max_files=1, max_fields=6) as form:
         validate_csrf(form)
         try:
-            incident = incident_history.incident_number(form_text(form, "inc"))
+            incident = diagnostic_cases.lookup(INCIDENT_DB, form_text(form, "inc"))
             image = form.get("image")
             data = None
             if isinstance(image, UploadFile) and image.filename:
@@ -657,7 +687,7 @@ async def incidents_attachment(request: Request, check_id: int):
 @app.get("/incidents/check/{check_id}/attachment/{attachment_id}/image")
 def incidents_attachment_image(check_id: int, attachment_id: int, inc: str = ""):
     try:
-        incident = incident_history.incident_number(inc)
+        incident = diagnostic_cases.lookup(INCIDENT_DB, inc)
         data = incident_attachments.read_image(INCIDENT_DB, incident, check_id, attachment_id)
     except ValueError:
         data = None
@@ -674,7 +704,7 @@ async def incidents_attachment_delete(request: Request, check_id: int, attachmen
     validate_csrf(form)
     incident = ""
     try:
-        incident = incident_history.incident_number(form_text(form, "inc"))
+        incident = diagnostic_cases.lookup(INCIDENT_DB, form_text(form, "inc"))
         await run_in_threadpool(
             incident_attachments.remove, INCIDENT_DB, incident, check_id, attachment_id
         )
@@ -696,7 +726,7 @@ async def incidents_draft(request: Request):
         return render_incidents(request, error="Локальная модель отключена.", status_code=404)
     incident = ""
     try:
-        incident = incident_history.incident_number(form_text(form, "inc"))
+        incident = diagnostic_cases.lookup(INCIDENT_DB, form_text(form, "inc"))
         ids = form.getlist("checks")
         if not ids or len(ids) > incident_draft.MAX_SELECTED:
             raise ValueError("Выберите от 1 до 12 проверок для черновика.")
@@ -1350,6 +1380,19 @@ async def settings_export_runbook():
     )
 
 
+async def save_case_context(form_data, text, views, *, continuation=False):
+    try:
+        key = await run_in_threadpool(
+            diagnostic_cases.remember, INCIDENT_DB, form_text(form_data, "case_id"),
+            text, views, continuation=continuation,
+        )
+        return {"case_id": key}
+    except ValueError as error:
+        return {"case_notice": str(error)}
+    except (OSError, sqlite3.Error):
+        return {"case_notice": "Результат не сохранён: не удалось записать локальную историю."}
+
+
 @app.post("/analyze")
 async def analyze(request: Request):
     form_data = await request.form()
@@ -1406,10 +1449,16 @@ async def analyze(request: Request):
             partial=partial,
         )
 
+    view = result_view(result, "Первичная диагностика", product=product)
+    case_context = await save_case_context(
+        form_data, ticket_text, [view],
+        continuation=form_text(form_data, "case_followup") == "1",
+    )
     return render_index(
         request,
         form=form,
-        result=result_view(result, "Первичная диагностика", product=product),
+        result=view,
+        **case_context,
         effective_ticket_text=effective_text,
         reference_hints=reference_codes.find_codes(effective_text),
         has_uuid_level=has_uuid_sources(product) or product == "recording",
@@ -1425,13 +1474,16 @@ async def secondary(request: Request):
 
     product = form_text(form_data, "product", "recording")
     effective_text = form_text(form_data, "effective_ticket_text")
+    original_text = form_text(form_data, "original_ticket_text") or effective_text
     call_uuid = form_text(form_data, "call_uuid")
     mode = form_text(form_data, "secondary_mode", "mgw")
     form = {
         "product": product,
         "window": form_text(form_data, "window", "60"),
-        "ticket_text": effective_text,
-        "corrections": {},
+        "ticket_text": original_text,
+        "corrections": {
+            name: form_text(form_data, f"override_{name}") for name, _ in CORRECTION_FIELDS
+        },
         "dynamic_product": False,
     }
 
@@ -1485,19 +1537,24 @@ async def secondary(request: Request):
             ),
             error=str(error),
             effective_ticket_text=effective_text,
+            case_id=form_text(form_data, "case_id"),
             secondary_form={"call_uuid": call_uuid, "mode": mode},
             has_uuid_level=has_uuid_sources(product) or product == "recording",
             status_code=400,
             partial=partial,
         )
 
+    primary_view = result_view(primary_result, "Первичная диагностика", product=product)
+    secondary_view = result_view(secondary_result, "Вторичная диагностика по UUID", product=product)
+    case_context = await save_case_context(
+        form_data, original_text, [primary_view, secondary_view], continuation=True,
+    )
     return render_index(
         request,
         form=form,
-        result=result_view(primary_result, "Первичная диагностика", product=product),
-        secondary_result=result_view(
-            secondary_result, "Вторичная диагностика по UUID", product=product
-        ),
+        result=primary_view,
+        secondary_result=secondary_view,
+        **case_context,
         effective_ticket_text=effective_text,
         reference_hints=reference_codes.find_codes(effective_text),
         secondary_form={"call_uuid": call_uuid, "mode": mode},

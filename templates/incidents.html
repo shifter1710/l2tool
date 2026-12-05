@@ -1,4 +1,5 @@
 {% extends "_base.html" %}
+{% from "_results.html" import check_form with context %}
 {% block title %}История инцидентов — l2tool{% endblock %}
 {% block skip_target %}#incident-search{% endblock %}
 {% block skip_label %}Перейти к поиску инцидента{% endblock %}
@@ -11,8 +12,8 @@
   {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
   <section class="panel">
     <form id="incident-search" action="/incidents" method="get">
-      <label><span>Открыть по номеру INC</span>
-        <input name="inc" required maxlength="24" value="{{ incident }}" placeholder="INC00000000123">
+      <label><span>Открыть по локальному ID или номеру INC</span>
+        <input name="inc" required maxlength="24" value="{{ incident }}" placeholder="L2-… или INC…">
       </label>
       <button type="submit">Открыть</button>
     </form>
@@ -20,7 +21,7 @@
       <p>Последние инциденты</p>
       <ul>
         {% for item in recent %}
-          <li><a href="/incidents?inc={{ item.incident }}">{{ item.incident }}</a> · {{ item.checks }}</li>
+          <li><a href="/incidents?inc={{ item.incident }}">{{ item.external_inc or item.incident }}</a> · проверок: {{ item.checks }}</li>
         {% endfor %}
       </ul>
     {% endif %}
@@ -28,11 +29,12 @@
 
   <section class="panel">
     <h2>Записать проверку</h2>
-    <p>Ничего не сохраняется автоматически. Не вставляйте сырые логи, токены и текст заявки.</p>
+    <p>Проверка сохраняется после нажатия кнопки. Не вставляйте сырые логи, токены и текст заявки.</p>
     <form method="post" action="/incidents/check">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {% if values.source_link %}<input type="hidden" name="source_link" value="{{ values.source_link }}">{% endif %}
       <div class="correction-grid">
-        <label><span>Номер инцидента</span><input name="inc" maxlength="24" required value="{{ incident }}" placeholder="INC00000000123"></label>
+        <label><span>Локальный ID или номер INC</span><input name="inc" maxlength="24" required value="{{ incident }}" placeholder="L2-… или INC…"{% if case %} readonly{% endif %}></label>
         <label><span>Источник</span><input name="source" maxlength="120" required value="{{ values.source|default('') }}" placeholder="Grafana / Collector"></label>
         <label><span>UUID звонка</span><input name="uuid" maxlength="36" value="{{ values.uuid|default('') }}"></label>
         <label><span>Фактический диапазон поиска</span><input name="search_window" maxlength="160" value="{{ values.search_window|default('') }}" placeholder="05.12.2026 12:00–13:00 МСК"></label>
@@ -53,14 +55,58 @@
   {% if incident %}
     <section class="panel">
       <div class="panel-heading">
-        <h2>{{ incident }}</h2>
-        {% if checks %}
+        <h2>{{ incident }}{% if case and case.external_inc %} · {{ case.external_inc }}{% endif %}</h2>
+        {% if summary %}
           <button type="button" class="copy-link" data-copy-target="incident-summary">
             <span data-copy-label aria-live="polite">Скопировать сводку</span>
           </button>
           <pre id="incident-summary" hidden>{{ summary }}</pre>
         {% endif %}
       </div>
+      {% if case %}
+        <details>
+          <summary>{% if case.external_inc %}Изменить номер INC{% else %}Привязать номер INC (необязательно){% endif %}</summary>
+          <form method="post" action="/incidents/case">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="inc" value="{{ incident }}">
+            <label><span>Номер из Siebel</span><input name="external_inc" maxlength="24" required value="{{ case.external_inc or '' }}"></label>
+            <button type="submit" class="secondary-button">Привязать</button>
+          </form>
+        </details>
+        <details>
+          <summary>Удаление кейса</summary>
+          <p>Будут удалены диагностика, проверки и вложения данного кейса.</p>
+          <form method="post" action="/incidents/case">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="inc" value="{{ incident }}">
+            <input type="hidden" name="action" value="delete">
+            <button type="submit" class="secondary-button">Удалить кейс целиком</button>
+          </form>
+        </details>
+      {% endif %}
+      {% if runs %}
+        <section class="case-runs" aria-label="Сохранённая диагностика">
+          <h3>Диагностика</h3>
+          {% for run in runs|reverse %}
+            <details class="service-card"{% if loop.first %} open{% endif %}>
+              <summary><strong>{{ run.title }}</strong> · {{ run.recorded_at[:10] }} {{ run.recorded_at[11:19] }} UTC</summary>
+              <pre class="incident-note">{{ run.facts }}</pre>
+              {% for service in run.services %}
+                <div class="case-run-source">
+                  <strong>{{ service.title }}</strong>
+                  {% for link in service.links %}
+                    <p>
+                      <a href="{{ link.url }}" target="_blank" rel="noopener noreferrer">Открыть источник{% if service.links|length > 1 %} · {{ loop.index }}{% endif %}</a>
+                      {% if link.window %} · {{ link.window }}{% endif %}
+                    </p>
+                    {{ check_form(service.title, incident, run.call_uuid or "", link.window, link.url) }}
+                  {% endfor %}
+                </div>
+              {% endfor %}
+            </details>
+          {% endfor %}
+        </section>
+      {% endif %}
       {% if draft_available and checks %}
         <form id="incident-draft-form" method="post" action="/incidents/draft">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -90,6 +136,9 @@
           {% endif %}
           <p><strong>{{ check.source }}</strong> · {{ statuses[check.status] }}</p>
           {% if check.uuid %}<p>UUID: <code>{{ check.uuid }}</code></p>{% endif %}
+          {% if check.source_link %}
+            <p><a href="{{ check.source_link }}" target="_blank" rel="noopener noreferrer">Открыть ссылку проверки</a></p>
+          {% endif %}
           {% if check.search_window %}<p>Диапазон: {{ check.search_window }}</p>{% endif %}
           {% if check.note %}<p class="incident-note">{{ check.note }}</p>{% endif %}
           <p>Сохранено {{ check.recorded_at[:10] }} {{ check.recorded_at[11:19] }} UTC</p>

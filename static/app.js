@@ -209,6 +209,9 @@
         return;
       }
       zone.innerHTML = await response.text();
+      const caseId = zone.querySelector("[data-local-case]")?.dataset.localCase;
+      const caseField = document.querySelector('#ticket-form [name="case_id"]');
+      if (caseId && caseField) caseField.value = caseId;
       announceResultStatus(zone);
       succeeded = true;
     } catch (error) {

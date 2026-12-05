@@ -1756,7 +1756,9 @@ def test_secondary_proposes_recording_check_with_uuid_without_storing_ticket(tmp
         rf'action="/incidents/check"[^<]*<input[^>]+>.*?name="uuid" value="{uuid}"',
         response.text, re.S,
     )
-    assert not db.exists()
+    assert db.exists()
+    assert valid_ticket().encode() not in db.read_bytes()
+    assert re.search(r'data-local-case="L2-[A-F0-9]{16}"', response.text)
 
 
 def test_incident_draft_is_optional_and_only_uses_selected_checks(tmp_path, monkeypatch):
@@ -1853,3 +1855,77 @@ def test_incident_attachments_are_scoped_and_excluded_from_summary(tmp_path, mon
     assert request("GET", image_url + "?inc=INC000123").status_code == 404
     with webapp.incident_history._connect(db) as conn:
         assert conn.execute("SELECT COUNT(*) FROM incident_attachments").fetchone()[0] == 0
+
+
+def test_diagnostic_case_links_secondary_and_attachments_without_an_inc():
+    token = webapp.app.state.csrf_token
+    text = valid_ticket() + "\nСлужебное примечание: do-not-store-this-line"
+    form = {"csrf_token": token, "product": "recording", "ticket_text": text, "window": "60"}
+    result = request("POST", "/analyze", data=form)
+    assert result.status_code == 200
+    case = re.search(r'data-local-case="(L2-[A-F0-9]{16})"', result.text)[1]
+    assert f'name="inc" value="{case}"' in result.text
+    assert 'name="search_window" value="' in result.text
+    assert 'name="source_link" value="' in result.text
+
+    same = request(
+        "POST", "/analyze", data={**form, "case_id": case},
+        headers={"X-Requested-With": "XMLHttpRequest"},
+    )
+    assert f'data-local-case="{case}"' in same.text
+    _, runs = webapp.diagnostic_cases.details(webapp.INCIDENT_DB, case)
+    assert len(runs) == 1
+
+    corrected = {
+        **form, "case_id": case, "case_followup": "1", "override_region": "Санкт-Петербург",
+    }
+    correction = request("POST", "/analyze", data=corrected)
+    assert correction.status_code == 200
+    assert f'data-local-case="{case}"' in correction.text
+
+    uuid = "12345678-1234-5678-1234-567812345678"
+    stage2 = request("POST", "/secondary", data={
+        "csrf_token": token, "product": "recording", "window": "60", "case_id": case,
+        "effective_ticket_text": text, "call_uuid": uuid, "secondary_mode": "mgw",
+    })
+    assert stage2.status_code == 200
+    assert f'data-local-case="{case}"' in stage2.text
+
+    cid = {"csrf_token": token, "inc": case}
+    saved = request("POST", "/incidents/check", data={
+        **cid, "source": "Collector", "status": "found", "note": "Событие найдено.",
+        "source_link": "https://grafana.example/d/id?from=now-1h&to=now",
+    })
+    assert saved.status_code == 303
+    uploaded = request("POST", "/incidents/check/1/attachment", data={
+        **cid, "excerpt": "INFO example_recording_created",
+    })
+    assert uploaded.status_code == 303
+    attached = request("POST", "/incidents/case", data={**cid, "external_inc": "INC000123"})
+    assert attached.status_code == 303
+    page = request("GET", "/incidents?inc=INC000123")
+    for value in (case, "Вторичная диагностика по UUID", uuid, "Открыть ссылку проверки",
+                  "Событие найдено.", "INFO example_recording_created"):
+        assert value in page.text
+    assert "do-not-store-this-line" not in page.text
+    assert b"do-not-store-this-line" not in webapp.INCIDENT_DB.read_bytes()
+    summary = re.search(r'<pre id="incident-summary" hidden>(.*?)</pre>', page.text, re.S)[1]
+    assert "INFO example_recording_created" not in summary
+    assert uuid in summary
+
+    changed = request("POST", "/analyze", data={
+        **form, "case_id": case, "ticket_text": text.replace("do-not-store", "different-ticket"),
+    })
+    another = re.search(r'data-local-case="(L2-[A-F0-9]{16})"', changed.text)[1]
+    assert another != case
+    collision = request("POST", "/incidents/case", data={
+        "csrf_token": token, "inc": another, "external_inc": "INC000123",
+    })
+    assert collision.status_code == 400
+    assert request("POST", "/incidents/case", data={**cid, "action": "delete"}).status_code == 303
+    assert "INFO example_recording_created" not in request(
+        "GET", f"/incidents?inc={case}"
+    ).text
+    assert request("POST", "/incidents/check", data={
+        **cid, "source": "Collector", "status": "found",
+    }).status_code == 400

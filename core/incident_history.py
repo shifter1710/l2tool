@@ -7,6 +7,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
 
+from core.url_guard import find_url_secrets, validate_external_url
+
+LOCAL_KEY = re.compile(r"L2-[A-F0-9]{16}")
+
 STATUSES = {
     "found": "Найдено",
     "not_found": "Не найдено",
@@ -21,6 +25,7 @@ CREATE TABLE IF NOT EXISTS incident_checks (
     search_window TEXT NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('found', 'not_found', 'needs_check')),
     note TEXT NOT NULL,
+    source_link TEXT NOT NULL DEFAULT '',
     recorded_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS incident_checks_incident_id
@@ -34,6 +39,11 @@ def incident_number(value):
         raise ValueError("Укажите номер инцидента: INC и цифры или только цифры.")
     return "INC" + value.removeprefix("INC").lstrip(" -")
 
+
+
+def case_key(value):
+    value = value.strip().upper()
+    return value if LOCAL_KEY.fullmatch(value) else incident_number(value)
 
 def _field(value, limit, title, *, required=False):
     value = value.strip()
@@ -56,12 +66,18 @@ def check_fields(form):
     if status not in STATUSES:
         raise ValueError("Выберите результат проверки.")
 
+    link = _field(form.get("source_link", ""), 16000, "Ссылка на источник")
+    if link:
+        validate_external_url(link)
+        if find_url_secrets(link):
+            raise ValueError("Ссылка содержит данные доступа и не будет сохранена.")
     return {
         "uuid": uuid,
         "source": _field(form.get("source", ""), 120, "Источник", required=True),
         "search_window": _field(form.get("search_window", ""), 160, "Диапазон поиска"),
         "status": status,
         "note": _field(form.get("note", ""), 1000, "Заметка"),
+        "source_link": link,
     }
 
 
@@ -84,14 +100,29 @@ def _connect(path, *, create=False):
 
 
 def add_check(path, incident, form):
-    incident = incident_number(incident)
+    incident = case_key(incident)
     values = check_fields(form)
     timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
     with _connect(path, create=True) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(incident_checks)")}
+        if "source_link" not in columns:
+            conn.execute(
+                "ALTER TABLE incident_checks ADD COLUMN source_link TEXT NOT NULL DEFAULT ''"
+            )
+        if LOCAL_KEY.fullmatch(incident):
+            has_cases = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'diagnostic_cases'"
+            ).fetchone()
+            if not has_cases or not conn.execute(
+                "SELECT 1 FROM diagnostic_cases WHERE id = ?", (incident,)
+            ).fetchone():
+                raise ValueError("Локальный кейс больше не существует.")
         conn.execute(
             """INSERT INTO incident_checks
-                (incident, uuid, source, search_window, status, note, recorded_at)
-                VALUES (:incident, :uuid, :source, :search_window, :status, :note, :recorded_at)""",
+                (incident, uuid, source, search_window, status, note, source_link, recorded_at)
+                VALUES (:incident, :uuid, :source, :search_window, :status, :note,
+                        :source_link, :recorded_at)""",
             {**values, "incident": incident, "recorded_at": timestamp},
         )
 

@@ -11,10 +11,11 @@
           <div>
             <p class="eyebrow">Диагностика</p>
             <h2>Разбор текста заявки</h2>
-            <p class="panel-note">Вставьте текст заявки — l2tool найдёт номер, дату, время и регион и построит готовые диагностические ссылки.</p>
+            <p class="panel-note">Вставьте текст заявки — l2tool найдёт номер, дату, время и регион и построит ссылки. Результат сохранится в локальном кейсе без исходного текста заявки.</p>
           </div>
         </div>
         <form method="post" action="/analyze#result" class="ticket-form" id="ticket-form" tabindex="-1">
+          <input type="hidden" name="case_id" value="{{ case_id|default('') }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <div class="form-row">
             <label>

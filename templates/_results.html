@@ -10,7 +10,20 @@
   {%- endif -%}
 {% endmacro %}
 
-{% macro service_grid(services, extra_class="", call_uuid="") %}
+{% macro check_form(source_title, case_id="", call_uuid="", window="", source_link="") %}
+        <form method="post" action="/incidents/check" target="_blank" rel="noopener">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="action" value="prepare">
+          <input type="hidden" name="source" value="{{ source_title }}">
+          {% if case_id %}<input type="hidden" name="inc" value="{{ case_id }}">{% endif %}
+          {% if source_link %}<input type="hidden" name="source_link" value="{{ source_link }}">{% endif %}
+          {% if window %}<input type="hidden" name="search_window" value="{{ window }}">{% endif %}
+          {% if call_uuid %}<input type="hidden" name="uuid" value="{{ call_uuid }}">{% endif %}
+          <button type="submit" class="copy-link" title="Откроется в новой вкладке">Записать проверку</button>
+        </form>
+{% endmacro %}
+
+{% macro service_grid(services, extra_class="", call_uuid="", case_id="") %}
   <div class="service-list {{ extra_class }}">
     {% for service in services %}
       <article class="service-card">
@@ -26,19 +39,18 @@
                 <span data-copy-label aria-live="polite">Копировать</span>
               </button>
             </div>
+            {% set window = service.link_windows[loop.index0] if service.link_windows else "" %}
+            {% if case_id %}
+              {% if window %}<p class="link-label">{{ window }}</p>{% endif %}
+              {{ check_form(service.title, case_id, call_uuid, window, service.safe_links[loop.index0]) }}
+            {% endif %}
             <details class="url-details">
               <summary>Показать URL</summary>
               <code>{{ link }}</code>
             </details>
           </div>
         {% endfor %}
-        <form method="post" action="/incidents/check" target="_blank" rel="noopener">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <input type="hidden" name="action" value="prepare">
-          <input type="hidden" name="source" value="{{ service.title }}">
-          {% if call_uuid %}<input type="hidden" name="uuid" value="{{ call_uuid }}">{% endif %}
-          <button type="submit" class="copy-link" title="Откроется в новой вкладке">Записать проверку</button>
-        </form>
+        {% if not case_id %}{{ check_form(service.title, "", call_uuid) }}{% endif %}
       </article>
     {% endfor %}
   </div>
@@ -65,6 +77,14 @@
       <span class="status status-{{ result.status }}">{{ result.status_title }}</span>
     </div>
 
+    {% if case_id %}
+      <p class="case-context" data-local-case="{{ case_id }}">
+        Сохранено локально: <a href="/incidents?inc={{ case_id }}">открыть кейс {{ case_id }}</a>.
+        Проверки добавляются после выбора результата. <a href="/">Начать новый кейс</a>.
+      </p>
+    {% elif case_notice %}
+      <p class="alert alert-warning">{{ case_notice }}</p>
+    {% endif %}
     <div class="result-grid">
       <section class="panel result-panel parsed-panel">
         <div class="panel-heading compact-heading">
@@ -104,7 +124,7 @@
           {% endif %}
         </div>
         {% if result.services %}
-          {{ service_grid(result.services) }}
+          {{ service_grid(result.services, case_id=case_id|default("")) }}
         {% else %}
           <p class="empty-state">Ссылки пока не сформированы. Проверьте поля слева и внесите поправки ниже.</p>
         {% endif %}
@@ -146,6 +166,10 @@
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <input type="hidden" name="product" value="{{ form.product }}">
           <input type="hidden" name="window" value="{{ form.window }}">
+          {% if case_id %}
+            <input type="hidden" name="case_id" value="{{ case_id }}">
+            <input type="hidden" name="case_followup" value="1">
+          {% endif %}
           <textarea name="ticket_text" class="hidden-control" aria-hidden="true">{{ form.ticket_text }}</textarea>
           <div class="correction-grid">
             <label><span>Номер клиента</span><input name="override_msisdn" value="{{ form.corrections.msisdn|default('') }}" placeholder="79991234567"></label>
@@ -168,6 +192,11 @@
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="hidden" name="product" value="{{ form.product }}">
             <input type="hidden" name="window" value="{{ form.window }}">
+            {% if case_id %}<input type="hidden" name="case_id" value="{{ case_id }}">{% endif %}
+            <textarea name="original_ticket_text" class="hidden-control" aria-hidden="true">{{ form.ticket_text }}</textarea>
+            {% for field, value in form.corrections.items() %}
+              <input type="hidden" name="override_{{ field }}" value="{{ value }}">
+            {% endfor %}
             <textarea name="effective_ticket_text" class="hidden-control" aria-hidden="true">{{ effective_ticket_text }}</textarea>
             <label><span>UUID звонка</span><input name="call_uuid" required value="{{ secondary_form.call_uuid|default('') if secondary_form else '' }}" placeholder="12345678-1234-5678-1234-567812345678"></label>
             {% if form.product == 'recording' and not form.dynamic_product %}
@@ -250,7 +279,7 @@
       </div>
     {% endif %}
     {% if secondary_result.services %}
-      {{ service_grid(secondary_result.services, "secondary-service-list", secondary_result.call_uuid) }}
+      {{ service_grid(secondary_result.services, "secondary-service-list", secondary_result.call_uuid, case_id|default("")) }}
       <div class="print-links">
         <h3>Все ссылки второго этапа</h3>
         <ul>

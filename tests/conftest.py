@@ -1,10 +1,12 @@
 import pytest
 
+import webapp
 from core import config, dynamic_sources, reference_codes, runbook
 
 
 @pytest.fixture(autouse=True)
 def isolated_config(monkeypatch, tmp_path):
+    monkeypatch.setattr(webapp, "INCIDENT_DB", tmp_path / "incidents.sqlite3")
     config_path = tmp_path / "config.toml"
     config_path.write_text(
         "\n".join(
