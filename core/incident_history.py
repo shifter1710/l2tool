@@ -102,29 +102,62 @@ def _connect(path, *, create=False):
 def add_check(path, incident, form):
     incident = case_key(incident)
     values = check_fields(form)
-    timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
     with _connect(path, create=True) as conn:
         conn.execute("BEGIN IMMEDIATE")
-        columns = {row["name"] for row in conn.execute("PRAGMA table_info(incident_checks)")}
-        if "source_link" not in columns:
+        _ensure_source_column(conn)
+        pending = _pending_link_check(conn, incident, values)
+        if pending is not None:
             conn.execute(
-                "ALTER TABLE incident_checks ADD COLUMN source_link TEXT NOT NULL DEFAULT ''"
+                """UPDATE incident_checks SET status = :status, note = :note,
+                       search_window = :search_window WHERE id = :id""",
+                {**values, "id": pending},
             )
-        if LOCAL_KEY.fullmatch(incident):
-            has_cases = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'diagnostic_cases'"
-            ).fetchone()
-            if not has_cases or not conn.execute(
-                "SELECT 1 FROM diagnostic_cases WHERE id = ?", (incident,)
-            ).fetchone():
-                raise ValueError("Локальный кейс больше не существует.")
+            return pending
+        return _insert(conn, incident, values)
+
+
+def _pending_link_check(conn, incident, values):
+    if not values["source_link"] or not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'incident_attachments'"
+    ).fetchone():
+        return None
+    row = conn.execute(
+        """SELECT c.id FROM incident_checks AS c
+           WHERE incident = :incident AND source = :source AND source_link = :source_link
+             AND uuid = :uuid AND status = 'needs_check' AND note = ''
+             AND EXISTS (SELECT 1 FROM incident_attachments WHERE check_id = c.id AND kind = 'log')
+           ORDER BY id DESC LIMIT 1""",
+        {**values, "incident": incident},
+    ).fetchone()
+    return row["id"] if row else None
+
+
+def _ensure_source_column(conn):
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(incident_checks)")}
+    if "source_link" not in columns:
         conn.execute(
-            """INSERT INTO incident_checks
-                (incident, uuid, source, search_window, status, note, source_link, recorded_at)
-                VALUES (:incident, :uuid, :source, :search_window, :status, :note,
-                        :source_link, :recorded_at)""",
-            {**values, "incident": incident, "recorded_at": timestamp},
+            "ALTER TABLE incident_checks ADD COLUMN source_link TEXT NOT NULL DEFAULT ''"
         )
+
+
+def _insert(conn, incident, values):
+    _ensure_source_column(conn)
+    if LOCAL_KEY.fullmatch(incident):
+        has_cases = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'diagnostic_cases'"
+        ).fetchone()
+        if not has_cases or not conn.execute(
+            "SELECT 1 FROM diagnostic_cases WHERE id = ?", (incident,)
+        ).fetchone():
+            raise ValueError("Локальный кейс больше не существует.")
+    timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return conn.execute(
+        """INSERT INTO incident_checks
+            (incident, uuid, source, search_window, status, note, source_link, recorded_at)
+            VALUES (:incident, :uuid, :source, :search_window, :status, :note,
+                    :source_link, :recorded_at)""",
+        {**values, "incident": incident, "recorded_at": timestamp},
+    ).lastrowid
 
 
 def recent_incidents(path):

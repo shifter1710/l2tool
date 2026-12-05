@@ -2,8 +2,10 @@ import asyncio
 import io
 import json
 import re
+from html import unescape
 from types import SimpleNamespace
 from urllib.parse import urlencode
+from uuid import uuid4
 
 import httpx
 from PIL import Image
@@ -1989,3 +1991,69 @@ def test_new_search_can_match_previously_stored_description_fingerprint():
         )
     duplicate = request("POST", "/analyze", data=form)
     assert f'value="{key}"' in duplicate.text
+
+
+def test_inline_log_belongs_to_one_link_and_optional_model_reads_only_selected(monkeypatch):
+    monkeypatch.delenv("L2TOOL_LLM_PORT", raising=False)
+    monkeypatch.delenv("L2TOOL_LLM_MODEL", raising=False)
+    token = webapp.app.state.csrf_token
+    parsed = request("POST", "/analyze", data={
+        "csrf_token": token, "product": "recording", "ticket_text": valid_ticket(),
+    })
+    block = re.search(r'data-evidence-form>(.*?)</form>', parsed.text, re.S)[1]
+    scope = {
+        name: unescape(value)
+        for name, value in re.findall(r'name="([^"]+)" value="([^"]*)"', block)
+    }
+    call_id, request_id, other_id = (str(uuid4()) for _ in range(3))
+    log = f"call_id={call_id} request_id={request_id}"
+    headers = {"X-Requested-With": "XMLHttpRequest"}
+    added = request("POST", "/incidents/link-evidence", data={**scope, "excerpt": log},
+                    headers=headers)
+    assert added.status_code == 200
+    assert f'data-prefill-call-uuid="{call_id}"' in added.text
+    assert f'data-prefill-call-uuid="{request_id}"' not in added.text
+    assert "Что проверить дальше?" not in added.text
+    case = scope["inc"]
+    groups = webapp.inline_evidence.grouped(webapp.INCIDENT_DB, case)
+    match = groups[(scope["source"], scope["source_link"], scope["uuid"])][0]
+    assert len(groups) == 1
+    assert match["excerpt"] == log
+
+    wrong = request("POST", "/incidents/link-evidence", data={
+        **scope, "source_link": scope["source_link"] + "-wrong", "excerpt": log,
+    }, headers=headers)
+    assert wrong.status_code == 400
+    assert len(webapp.incident_history.get_checks(webapp.INCIDENT_DB, case)) == 1
+
+    recommend = {**scope, "action": "recommend", "log": str(match["id"])}
+    disabled = request("POST", "/incidents/link-evidence", data=recommend, headers=headers)
+    assert disabled.status_code == 400
+    monkeypatch.setenv("L2TOOL_LLM_PORT", "8080")
+    monkeypatch.setenv("L2TOOL_LLM_MODEL", uuid4().hex)
+    called = []
+
+    def complete(config, prompt, data):
+        called.append(data)
+        assert data["фрагмент"] == log
+        assert data["кандидаты UUID звонка"] == [call_id]
+        assert case not in str(data)
+        return f"{call_id} {other_id}"
+
+    monkeypatch.setattr(webapp.incident_draft, "_complete", complete)
+    output = request("POST", "/incidents/link-evidence", data=recommend, headers=headers)
+    assert output.status_code == 200
+    assert "Рекомендация модели" in output.text
+    assert other_id not in output.text
+    assert "UUID не подтверждён фрагментом" in output.text
+    assert len(called) == 1
+    assert "Рекомендация модели" not in request("GET", f"/incidents?inc={case}").text
+
+    complete_check = request("POST", "/incidents/check", data={
+        key: value for key, value in {**scope, "status": "found"}.items() if key != "action"
+    })
+    assert complete_check.status_code == 303
+    saved = webapp.incident_history.get_checks(webapp.INCIDENT_DB, case)
+    assert len(saved) == 1
+    assert saved[0]["status"] == "found"
+    assert saved[0]["id"] == match["check_id"]

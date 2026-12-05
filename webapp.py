@@ -28,6 +28,7 @@ from core import (
     incident_attachments,
     incident_draft,
     incident_history,
+    inline_evidence,
     reference_codes,
     runbook,
 )
@@ -134,6 +135,7 @@ def _asset_version():
 
 
 templates.env.globals["asset_version"] = _asset_version()
+templates.env.globals["call_candidates"] = inline_evidence.call_candidates
 
 
 @app.middleware("http")
@@ -208,6 +210,8 @@ def page_context(request: Request, **values):
         "reference_hints": [],
         "runbook_cases": [] if runbook_feature_disabled() else runbook.load_store(),
         "has_uuid_level": False,
+        "draft_available": incident_draft.settings() is not None,
+        "evidence": {},
         "error": None,
         "partial": False,
     }
@@ -560,8 +564,9 @@ def render_incidents(
             recent = incident_history.recent_incidents(INCIDENT_DB)
         case, runs = diagnostic_cases.details(INCIDENT_DB, incident) if incident else (None, [])
         attachments = incident_attachments.for_incident(INCIDENT_DB, incident) if checks else {}
+        evidence = inline_evidence.grouped(INCIDENT_DB, incident) if checks else {}
     except (OSError, sqlite3.Error):
-        checks, recent, attachments, case, runs = [], [], {}, None, []
+        checks, recent, attachments, case, runs, evidence = [], [], {}, None, [], {}
         error = "Не удалось открыть локальную историю. Проверьте права на каталог приложения."
         status_code = 503
     return templates.TemplateResponse(
@@ -575,6 +580,7 @@ def render_incidents(
             "case": case,
             "runs": runs,
             "attachments": attachments,
+            "evidence": evidence,
             "recent": recent,
             "statuses": incident_history.STATUSES,
             "values": values or {},
@@ -658,6 +664,73 @@ async def incidents_delete(request: Request, check_id: int):
             request, error="Не удалось удалить локальную запись.", status_code=503
         )
     return RedirectResponse(f"/incidents?inc={incident}", status_code=303)
+
+
+@app.post("/incidents/link-evidence")
+async def incidents_link_evidence(request: Request):
+    form = await request.form()
+    validate_csrf(form)
+    incident = ""
+    source, link, call_uuid = (form_text(form, key) for key in ("source", "source_link", "uuid"))
+    action = form_text(form, "action")
+    excerpt = form_text(form, "excerpt")[:4001]
+    result, error = "", ""
+    selected_id = None
+    status_code = 200
+    logs = []
+    config = incident_draft.settings()
+
+    try:
+        incident = diagnostic_cases.lookup(INCIDENT_DB, form_text(form, "inc"))
+        if action == "save":
+            await run_in_threadpool(
+                inline_evidence.add, INCIDENT_DB, incident, source, link, call_uuid, excerpt,
+            )
+        elif action != "recommend":
+            raise ValueError("Неизвестное действие.")
+        grouped = await run_in_threadpool(inline_evidence.grouped, INCIDENT_DB, incident)
+        logs = grouped.get((source, link, call_uuid), [])
+        if action == "recommend":
+            if config is None:
+                raise ValueError("Локальная модель не подключена.")
+            log_id = form_text(form, "log")
+            selected = next((log for log in logs if str(log["id"]) == log_id), None)
+            if selected is None:
+                raise ValueError("Фрагмент не найден у этой ссылки.")
+            selected_id = selected["id"]
+            candidates = inline_evidence.call_candidates(selected["excerpt"])
+            try:
+                result = await run_in_threadpool(
+                    incident_draft.recommend, config, source, selected["excerpt"], candidates,
+                )
+            except ValueError as exc:
+                error, status_code = str(exc), 502
+    except ValueError as exc:
+        error, status_code = str(exc), 400
+        if incident and action == "save":
+            try:
+                grouped = await run_in_threadpool(inline_evidence.grouped, INCIDENT_DB, incident)
+                logs = grouped.get((source, link, call_uuid), [])
+            except (OSError, sqlite3.Error):
+                pass
+    except (OSError, sqlite3.Error):
+        error, status_code = "Не удалось открыть или сохранить локальные данные.", 503
+
+    if not wants_fragment(request) and not error and action == "save":
+        return RedirectResponse(f"/incidents?inc={incident}", status_code=303)
+    if not wants_fragment(request) and error:
+        return render_incidents(request, incident=incident, error=error, status_code=status_code)
+    return templates.TemplateResponse(
+        request=request,
+        name="_link_evidence_fragment.html",
+        context={
+            "csrf_token": app.state.csrf_token, "incident": incident, "source": source,
+            "link": link, "call_uuid": call_uuid, "logs": logs, "selected_id": selected_id,
+            "result": result, "error": error, "draft_available": config is not None,
+            "pending_excerpt": excerpt[:4000] if error and action == "save" else "",
+        },
+        status_code=status_code,
+    )
 
 
 @app.post("/incidents/check/{check_id}/attachment")
@@ -1387,7 +1460,10 @@ async def save_case_context(form_data, text, views, *, continuation=False):
             text, views, continuation=continuation,
             decision=form_text(form_data, "case_decision") if not continuation else "",
         )
-        return {"case_id": key}
+        return {
+            "case_id": key,
+            "evidence": await run_in_threadpool(inline_evidence.grouped, INCIDENT_DB, key),
+        }
     except diagnostic_cases.MatchingDescriptions as match:
         return {"matching_cases": match.cases}
     except ValueError as error:

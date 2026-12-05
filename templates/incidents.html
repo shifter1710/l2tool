@@ -1,5 +1,6 @@
 {% extends "_base.html" %}
 {% from "_results.html" import check_form with context %}
+{% from "_link_evidence.html" import link_evidence %}
 {% block title %}История инцидентов — l2tool{% endblock %}
 {% block skip_target %}#incident-search{% endblock %}
 {% block skip_label %}Перейти к поиску инцидента{% endblock %}
@@ -100,6 +101,8 @@
                       {% if link.window %} · {{ link.window }}{% endif %}
                     </p>
                     {{ check_form(service.title, incident, run.call_uuid or "", link.window, link.url) }}
+                    {{ link_evidence(csrf_token, incident, service.title, link.url, run.call_uuid or "",
+                         evidence.get((service.title, link.url, run.call_uuid or ""), []), draft_available) }}
                   {% endfor %}
                 </div>
               {% endfor %}

@@ -1,0 +1,60 @@
+{% macro scope(csrf_token, incident, source, link, call_uuid) %}
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="inc" value="{{ incident }}">
+  <input type="hidden" name="source" value="{{ source }}">
+  <input type="hidden" name="source_link" value="{{ link }}">
+  <input type="hidden" name="uuid" value="{{ call_uuid }}">
+{% endmacro %}
+
+{% macro link_evidence(csrf_token, incident, source, link, call_uuid, logs,
+                     draft_available, selected_id=none, result="", error="", pending_excerpt="") %}
+  <div class="link-evidence" data-link-evidence>
+    <details{% if logs or error or result %} open{% endif %}>
+      <summary>Логи к ссылке{% if logs %} · {{ logs|length }}{% endif %}</summary>
+      {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+      {% for log in logs %}
+        <details class="link-excerpt"{% if loop.first or log.id == selected_id %} open{% endif %}>
+          <summary>{{ log.caption or "Фрагмент лога" }}</summary>
+          <pre class="incident-excerpt">{{ log.excerpt }}</pre>
+          {% set candidates = call_candidates(log.excerpt) %}
+          {% if candidates %}
+            <p>UUID из поля звонка. Сверьте, что он относится к нужному событию.</p>
+            {% for candidate in candidates %}
+              <div class="link-candidate">
+                <code>{{ candidate }}</code>
+                <button class="copy-link" type="button" data-copy-uuid="{{ candidate }}">
+                  <span data-copy-label aria-live="polite">Копировать UUID</span>
+                </button>
+                <button class="copy-link" type="button" data-prefill-call-uuid="{{ candidate }}">Подставить во второй этап</button>
+              </div>
+            {% endfor %}
+          {% endif %}
+          {% if draft_available %}
+            <form method="post" action="/incidents/link-evidence" data-evidence-form>
+              {{ scope(csrf_token, incident, source, link, call_uuid) }}
+              <input type="hidden" name="action" value="recommend">
+              <input type="hidden" name="log" value="{{ log.id }}">
+              <button type="submit" class="copy-link">Что проверить дальше?</button>
+              <small>Локальной модели передаётся только этот фрагмент и название источника.</small>
+            </form>
+          {% endif %}
+          {% if result and log.id == selected_id %}
+            <div class="link-recommendation" role="status">
+              <strong>Рекомендация модели</strong>
+              <p class="incident-note">{{ result }}</p>
+            </div>
+          {% endif %}
+        </details>
+      {% endfor %}
+      <form method="post" action="/incidents/link-evidence" data-evidence-form>
+        {{ scope(csrf_token, incident, source, link, call_uuid) }}
+        <input type="hidden" name="action" value="save">
+        <label><span>Вставьте нужные строки · до 4000 символов</span>
+          <textarea name="excerpt" rows="3" maxlength="4000" required>{{ pending_excerpt }}</textarea>
+        </label>
+        <button type="submit" class="secondary-button">Сохранить фрагмент</button>
+        <span data-evidence-status role="status"></span>
+      </form>
+    </details>
+  </div>
+{% endmacro %}

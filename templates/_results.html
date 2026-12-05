@@ -1,3 +1,4 @@
+{% from "_link_evidence.html" import link_evidence %}
 {% macro chevron(class="chevron") %}<svg class="{{ class }}" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 6l5 5 5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>{% endmacro %}
 
 {% macro service_icon(platform) %}
@@ -43,6 +44,11 @@
             {% if case_id %}
               {% if window %}<p class="link-label">{{ window }}</p>{% endif %}
               {{ check_form(service.title, case_id, call_uuid, window, service.safe_links[loop.index0]) }}
+              {% set safe_link = service.safe_links[loop.index0] %}
+              {% if safe_link %}
+                {{ link_evidence(csrf_token, case_id, service.title, safe_link, call_uuid or "",
+                     evidence.get((service.title, safe_link, call_uuid or ""), []), draft_available) }}
+              {% endif %}
             {% endif %}
             <details class="url-details">
               <summary>Показать URL</summary>

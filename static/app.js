@@ -365,13 +365,61 @@
       return;
     }
 
-    const button = event.target.closest("[data-copy-link]");
+    const button = event.target.closest("[data-copy-link], [data-copy-uuid]");
     if (!button) return;
     try {
-      await copyText(button.dataset.copyLink || "");
+      await copyText(button.dataset.copyUuid || button.dataset.copyLink || "");
       flashCopyResult(button, true, "Скопировано");
     } catch (_error) {
       flashCopyResult(button, false);
+    }
+  });
+
+  document.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-prefill-call-uuid]");
+    if (!button) return;
+    const field = document.querySelector('.uuid-form [name="call_uuid"]');
+    if (!field) return;
+    field.value = button.dataset.prefillCallUuid;
+    field.focus();
+    field.scrollIntoView({ block: "center" });
+  });
+
+  document.addEventListener("submit", async (event) => {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement) || !form.matches("[data-evidence-form]")) return;
+    const area = form.closest("[data-link-evidence]");
+    if (!area || !window.fetch) return;
+    event.preventDefault();
+    if (area.getAttribute("aria-busy") === "true") return;
+    const button = form.querySelector('button[type="submit"]');
+    const status = document.createElement("span");
+    status.setAttribute("role", "status");
+    status.textContent = form.elements.namedItem("action")?.value === "recommend"
+      ? " Локальная модель готовит рекомендацию…"
+      : " Сохраняю фрагмент…";
+    form.append(status);
+    area.setAttribute("aria-busy", "true");
+    if (button) button.disabled = true;
+    try {
+      const response = await fetch(form.getAttribute("action"), {
+        method: "POST",
+        body: new FormData(form),
+        headers: { "X-Requested-With": "XMLHttpRequest" },
+      });
+      if (!(response.headers.get("content-type") || "").includes("text/html")) {
+        throw new Error("unexpected response");
+      }
+      const fragment = document.createElement("template");
+      fragment.innerHTML = await response.text();
+      const replacement = fragment.content.firstElementChild;
+      if (!replacement?.matches("[data-link-evidence]")) throw new Error("unexpected fragment");
+      area.replaceWith(replacement);
+    } catch {
+      status.textContent = " Не удалось получить ответ. Обновите страницу и попробуйте ещё раз.";
+    } finally {
+      area.removeAttribute("aria-busy");
+      if (button) button.disabled = false;
     }
   });
 
