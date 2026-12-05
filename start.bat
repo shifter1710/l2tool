@@ -29,7 +29,7 @@ if not exist ".venv\Scripts\python.exe" (
   if errorlevel 1 goto :fail
 )
 
-".venv\Scripts\python.exe" -c "import fastapi, jinja2, openpyxl, uvicorn" >nul 2>nul
+".venv\Scripts\python.exe" -c "import fastapi, jinja2, openpyxl, PIL, uvicorn" >nul 2>nul
 if errorlevel 1 (
   echo Installing dependencies ...
   ".venv\Scripts\python.exe" -m pip install --upgrade pip

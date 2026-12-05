@@ -35,3 +35,6 @@ parser_issues.jsonl
 .v2c/
 .video_agent/
 gui-test-screenshots/
+
+# local incident database and SQLite sidecars
+.l2tool-history/

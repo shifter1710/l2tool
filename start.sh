@@ -30,7 +30,7 @@ if [ ! -x "$VENV_PYTHON" ]; then
   "$PYTHON" -m venv .venv
 fi
 
-if ! "$VENV_PYTHON" -c "import fastapi, jinja2, openpyxl, uvicorn" >/dev/null 2>&1; then
+if ! "$VENV_PYTHON" -c "import fastapi, jinja2, openpyxl, PIL, uvicorn" >/dev/null 2>&1; then
   echo "Устанавливаю зависимости …"
   "$VENV_PYTHON" -m pip install --upgrade pip >/dev/null
   "$VENV_PYTHON" -m pip install -r requirements.txt

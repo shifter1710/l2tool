@@ -1,0 +1,111 @@
+{% extends "_base.html" %}
+{% block title %}История инцидентов — l2tool{% endblock %}
+{% block skip_target %}#incident-search{% endblock %}
+{% block skip_label %}Перейти к поиску инцидента{% endblock %}
+{% block main_class %}shell incident-page{% endblock %}
+{% block content %}
+  <script src="{{ url_for('static', path='/incident-attachments.js') }}" defer></script>
+  <header class="section-heading">
+    <div><p class="eyebrow">История INC</p><h1>Проверки по инциденту</h1></div>
+  </header>
+  {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+  <section class="panel">
+    <form id="incident-search" action="/incidents" method="get">
+      <label><span>Открыть по номеру INC</span>
+        <input name="inc" required maxlength="24" value="{{ incident }}" placeholder="INC00000000123">
+      </label>
+      <button type="submit">Открыть</button>
+    </form>
+    {% if recent %}
+      <p>Последние инциденты</p>
+      <ul>
+        {% for item in recent %}
+          <li><a href="/incidents?inc={{ item.incident }}">{{ item.incident }}</a> · {{ item.checks }}</li>
+        {% endfor %}
+      </ul>
+    {% endif %}
+  </section>
+
+  <section class="panel">
+    <h2>Записать проверку</h2>
+    <p>Ничего не сохраняется автоматически. Не вставляйте сырые логи, токены и текст заявки.</p>
+    <form method="post" action="/incidents/check">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="correction-grid">
+        <label><span>Номер инцидента</span><input name="inc" maxlength="24" required value="{{ incident }}" placeholder="INC00000000123"></label>
+        <label><span>Источник</span><input name="source" maxlength="120" required value="{{ values.source|default('') }}" placeholder="Grafana / Collector"></label>
+        <label><span>UUID звонка</span><input name="uuid" maxlength="36" value="{{ values.uuid|default('') }}"></label>
+        <label><span>Фактический диапазон поиска</span><input name="search_window" maxlength="160" value="{{ values.search_window|default('') }}" placeholder="05.12.2026 12:00–13:00 МСК"></label>
+        <label><span>Результат</span>
+          <select name="status" required>
+            <option value="">Выберите результат</option>
+            {% for status, label in statuses.items() %}
+              <option value="{{ status }}"{% if values.status == status %} selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+      </div>
+      <label><span>Короткая заметка</span><textarea name="note" rows="3" maxlength="1000">{{ values.note|default('') }}</textarea></label>
+      <button type="submit">Сохранить локально</button>
+    </form>
+  </section>
+
+  {% if incident %}
+    <section class="panel">
+      <div class="panel-heading">
+        <h2>{{ incident }}</h2>
+        {% if checks %}
+          <button type="button" class="copy-link" data-copy-target="incident-summary">
+            <span data-copy-label aria-live="polite">Скопировать сводку</span>
+          </button>
+          <pre id="incident-summary" hidden>{{ summary }}</pre>
+        {% endif %}
+      </div>
+      {% if draft_available and checks %}
+        <form id="incident-draft-form" method="post" action="/incidents/draft">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="inc" value="{{ incident }}">
+          <p>Выберите проверки ниже. Источник, диапазон, результат и заметки
+            будут отправлены только настроенному сервису на этом компьютере.</p>
+          <button type="submit" class="secondary-button">Черновик комментария</button>
+        </form>
+      {% endif %}
+      {% if draft %}
+        <div class="service-card">
+          <h3>Черновик модели</h3>
+          <p>Проверьте текст перед отправкой. Черновик не сохраняется в истории.</p>
+          <pre id="incident-draft" class="incident-note">{{ draft }}</pre>
+          <button type="button" class="copy-link" data-copy-target="incident-draft">
+            <span data-copy-label aria-live="polite">Скопировать черновик</span>
+          </button>
+        </div>
+      {% endif %}
+      {% for check in checks %}
+        <article class="service-card" id="check-{{ check.id }}">
+          {% if draft_available %}
+            <label class="incident-check-option">
+              <input type="checkbox" name="checks" form="incident-draft-form" value="{{ check.id }}">
+              Включить в черновик: {{ check.source }}
+            </label>
+          {% endif %}
+          <p><strong>{{ check.source }}</strong> · {{ statuses[check.status] }}</p>
+          {% if check.uuid %}<p>UUID: <code>{{ check.uuid }}</code></p>{% endif %}
+          {% if check.search_window %}<p>Диапазон: {{ check.search_window }}</p>{% endif %}
+          {% if check.note %}<p class="incident-note">{{ check.note }}</p>{% endif %}
+          <p>Сохранено {{ check.recorded_at[:10] }} {{ check.recorded_at[11:19] }} UTC</p>
+          {% include "_incident_attachments.html" %}
+          <details>
+            <summary>Удаление проверки</summary>
+            <form method="post" action="/incidents/check/{{ check.id }}/delete">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="inc" value="{{ incident }}">
+              <button type="submit" class="secondary-button">Удалить эту проверку</button>
+            </form>
+          </details>
+        </article>
+      {% else %}
+        <p>Для этого инцидента пока нет сохранённых проверок.</p>
+      {% endfor %}
+    </section>
+  {% endif %}
+{% endblock %}

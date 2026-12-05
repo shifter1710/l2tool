@@ -6,6 +6,7 @@ import logging
 import os
 import secrets
 import shutil
+import sqlite3
 import tempfile
 import threading
 import webbrowser
@@ -17,10 +18,18 @@ from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse,
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from core import call_history, reference_codes, runbook
+from core import (
+    call_history,
+    incident_attachments,
+    incident_draft,
+    incident_history,
+    reference_codes,
+    runbook,
+)
 from core.case_summary import (
     case_summary_fields,
     event_value,
@@ -80,6 +89,7 @@ from services.registry import SERVICES
 LOGGER = logging.getLogger(__name__)
 
 ROOT_DIR = Path(__file__).resolve().parent
+INCIDENT_DB = ROOT_DIR / ".l2tool-history" / "incidents.sqlite3"
 LOCAL_HOSTS = ["127.0.0.1", "localhost"]
 MAX_TICKET_LENGTH = 200_000
 MAX_UPLOAD_SIZE = 25 * 1024 * 1024
@@ -408,6 +418,7 @@ def result_view(result: RunResult, title, product=None):
             "failed": "Нужна проверка",
         }.get(result.status, result.status),
         "fields": parsed_fields(ctx),
+        "call_uuid": ctx.get("call_uuid"),
         "case_summary_text": "\n".join(
             f"{label}: {value}" for label, value in case_summary_fields(ctx, product)
         ),
@@ -534,6 +545,180 @@ def render_settings(request, *, status_code=200, overrides=None, **values):
 @app.get("/")
 async def index(request: Request):
     return render_index(request)
+
+
+def render_incidents(
+    request, *, incident="", values=None, error=None, status_code=200, draft=""
+):
+    try:
+        checks = incident_history.get_checks(INCIDENT_DB, incident) if incident else []
+        recent = incident_history.recent_incidents(INCIDENT_DB)
+        attachments = incident_attachments.for_incident(INCIDENT_DB, incident) if checks else {}
+    except (OSError, sqlite3.Error):
+        checks, recent, attachments = [], [], {}
+        error = "Не удалось открыть локальную историю. Проверьте права на каталог приложения."
+        status_code = 503
+    return templates.TemplateResponse(
+        request=request,
+        name="incidents.html",
+        context={
+            "request": request,
+            "csrf_token": app.state.csrf_token,
+            "incident": incident,
+            "checks": checks,
+            "attachments": attachments,
+            "recent": recent,
+            "statuses": incident_history.STATUSES,
+            "values": values or {},
+            "summary": incident_history.summary(incident, checks) if checks else "",
+            "draft_available": incident_draft.settings() is not None,
+            "draft": draft,
+            "error": error,
+        },
+        status_code=status_code,
+    )
+
+
+@app.get("/incidents")
+def incidents_page(request: Request, inc: str = ""):
+    try:
+        incident = incident_history.incident_number(inc) if inc else ""
+    except ValueError as error:
+        return render_incidents(request, error=str(error), status_code=400)
+    return render_incidents(request, incident=incident)
+
+
+@app.post("/incidents/check")
+async def incidents_check(request: Request):
+    form = await request.form()
+    validate_csrf(form)
+    keys = ("source", "uuid", "search_window", "status", "note")
+    values = {key: form_text(form, key) for key in keys}
+    inc = form_text(form, "inc")
+    if form_text(form, "action") == "prepare":
+        return render_incidents(request, values=values)
+    incident = ""
+    try:
+        incident = incident_history.incident_number(inc)
+        incident_history.add_check(INCIDENT_DB, incident, values)
+    except ValueError as error:
+        return render_incidents(
+            request, incident=incident, values=values, error=str(error), status_code=400
+        )
+    except (OSError, sqlite3.Error):
+        return render_incidents(
+            request, incident=incident, values=values,
+            error="Не удалось записать проверку. Проверьте права и свободное место.",
+            status_code=503,
+        )
+    return RedirectResponse(f"/incidents?inc={incident}", status_code=303)
+
+
+@app.post("/incidents/check/{check_id}/delete")
+async def incidents_delete(request: Request, check_id: int):
+    form = await request.form()
+    validate_csrf(form)
+    try:
+        incident = incident_history.incident_number(form_text(form, "inc"))
+        incident_history.remove_check(INCIDENT_DB, incident, check_id)
+    except ValueError as error:
+        return render_incidents(request, error=str(error), status_code=400)
+    except (OSError, sqlite3.Error):
+        return render_incidents(
+            request, error="Не удалось удалить локальную запись.", status_code=503
+        )
+    return RedirectResponse(f"/incidents?inc={incident}", status_code=303)
+
+
+@app.post("/incidents/check/{check_id}/attachment")
+async def incidents_attachment(request: Request, check_id: int):
+    incident = ""
+    async with request.form(max_files=1, max_fields=6) as form:
+        validate_csrf(form)
+        try:
+            incident = incident_history.incident_number(form_text(form, "inc"))
+            image = form.get("image")
+            data = None
+            if isinstance(image, UploadFile) and image.filename:
+                data = await image.read(incident_attachments.IMAGE_MAX_BYTES + 1)
+            await run_in_threadpool(
+                incident_attachments.add, INCIDENT_DB, incident, check_id,
+                caption=form_text(form, "caption"), excerpt=form_text(form, "excerpt"), data=data,
+            )
+        except ValueError as error:
+            return render_incidents(request, incident=incident, error=str(error), status_code=400)
+        except (OSError, sqlite3.Error):
+            return render_incidents(
+                request, incident=incident, error="Не удалось сохранить вложение.", status_code=503
+            )
+    return RedirectResponse(f"/incidents?inc={incident}#check-{check_id}", status_code=303)
+
+
+@app.get("/incidents/check/{check_id}/attachment/{attachment_id}/image")
+def incidents_attachment_image(check_id: int, attachment_id: int, inc: str = ""):
+    try:
+        incident = incident_history.incident_number(inc)
+        data = incident_attachments.read_image(INCIDENT_DB, incident, check_id, attachment_id)
+    except ValueError:
+        data = None
+    except (OSError, sqlite3.Error) as error:
+        raise HTTPException(status_code=503, detail="Не удалось открыть вложение.") from error
+    if data is None:
+        raise HTTPException(status_code=404, detail="Скрин не найден.")
+    return Response(data, media_type="image/webp")
+
+
+@app.post("/incidents/check/{check_id}/attachment/{attachment_id}/delete")
+async def incidents_attachment_delete(request: Request, check_id: int, attachment_id: int):
+    form = await request.form()
+    validate_csrf(form)
+    incident = ""
+    try:
+        incident = incident_history.incident_number(form_text(form, "inc"))
+        await run_in_threadpool(
+            incident_attachments.remove, INCIDENT_DB, incident, check_id, attachment_id
+        )
+    except ValueError as error:
+        return render_incidents(request, incident=incident, error=str(error), status_code=400)
+    except (OSError, sqlite3.Error):
+        return render_incidents(
+            request, incident=incident, error="Не удалось удалить вложение.", status_code=503
+        )
+    return RedirectResponse(f"/incidents?inc={incident}#check-{check_id}", status_code=303)
+
+
+@app.post("/incidents/draft")
+async def incidents_draft(request: Request):
+    form = await request.form()
+    validate_csrf(form)
+    config = incident_draft.settings()
+    if config is None:
+        return render_incidents(request, error="Локальная модель отключена.", status_code=404)
+    incident = ""
+    try:
+        incident = incident_history.incident_number(form_text(form, "inc"))
+        ids = form.getlist("checks")
+        if not ids or len(ids) > incident_draft.MAX_SELECTED:
+            raise ValueError("Выберите от 1 до 12 проверок для черновика.")
+        if any(not isinstance(value, str) for value in ids):
+            raise ValueError("Некорректный выбор проверок.")
+        selected_ids = set(ids)
+        checks = await run_in_threadpool(incident_history.get_checks, INCIDENT_DB, incident)
+        selected = [check for check in checks if str(check["id"]) in selected_ids]
+        if len(selected) != len(selected_ids):
+            raise ValueError("Выбранные проверки не найдены в этом инциденте.")
+    except ValueError as error:
+        return render_incidents(request, incident=incident, error=str(error), status_code=400)
+    except (OSError, sqlite3.Error):
+        return render_incidents(
+            request, incident=incident, error="Не удалось открыть локальную историю.",
+            status_code=503,
+        )
+    try:
+        draft = await run_in_threadpool(incident_draft.make_draft, config, selected)
+    except ValueError as error:
+        return render_incidents(request, incident=incident, error=str(error), status_code=502)
+    return render_incidents(request, incident=incident, draft=draft)
 
 
 @app.get("/settings")

@@ -10,7 +10,7 @@
   {%- endif -%}
 {% endmacro %}
 
-{% macro service_grid(services, extra_class="") %}
+{% macro service_grid(services, extra_class="", call_uuid="") %}
   <div class="service-list {{ extra_class }}">
     {% for service in services %}
       <article class="service-card">
@@ -32,6 +32,13 @@
             </details>
           </div>
         {% endfor %}
+        <form method="post" action="/incidents/check" target="_blank" rel="noopener">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="action" value="prepare">
+          <input type="hidden" name="source" value="{{ service.title }}">
+          {% if call_uuid %}<input type="hidden" name="uuid" value="{{ call_uuid }}">{% endif %}
+          <button type="submit" class="copy-link" title="Откроется в новой вкладке">Записать проверку</button>
+        </form>
       </article>
     {% endfor %}
   </div>
@@ -243,7 +250,7 @@
       </div>
     {% endif %}
     {% if secondary_result.services %}
-      {{ service_grid(secondary_result.services, "secondary-service-list") }}
+      {{ service_grid(secondary_result.services, "secondary-service-list", secondary_result.call_uuid) }}
       <div class="print-links">
         <h3>Все ссылки второго этапа</h3>
         <ul>

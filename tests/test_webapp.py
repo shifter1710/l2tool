@@ -1,10 +1,12 @@
 import asyncio
+import io
 import json
 import re
 from types import SimpleNamespace
 from urllib.parse import urlencode
 
 import httpx
+from PIL import Image
 
 import webapp
 from core import dynamic_sources, runner
@@ -1681,3 +1683,173 @@ def test_healthz_returns_ok():
 
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+def test_incident_history_records_only_after_save_and_copies_summary(tmp_path, monkeypatch):
+    db = tmp_path / "history" / "incidents.sqlite3"
+    monkeypatch.setattr(webapp, "INCIDENT_DB", db)
+    token = webapp.app.state.csrf_token
+    uuid = "12345678-1234-5678-1234-567812345678"
+    fields = {
+        "csrf_token": token,
+        "source": "Collector",
+        "uuid": uuid,
+        "search_window": "05.12.2026 12:00–13:00 МСК",
+        "status": "found",
+        "note": "<b>Событие найдено</b>",
+    }
+
+    assert request("GET", "/incidents").status_code == 200
+    prepare = request("POST", "/incidents/check", data={**fields, "action": "prepare"})
+    assert prepare.status_code == 200
+    assert not db.exists()
+    assert request("POST", "/incidents/check", data={**fields, "inc": "oops"}).status_code == 400
+    assert not db.exists()
+
+    response = request("POST", "/incidents/check", data={**fields, "inc": "inc-000123"})
+    assert response.status_code == 303
+    assert response.headers["location"] == "/incidents?inc=INC000123"
+    page = request("GET", response.headers["location"])
+    assert page.status_code == 200
+    assert page.headers["cache-control"] == "no-store"
+    assert 'data-copy-target="incident-summary"' in page.text
+    assert "Collector: Найдено" in page.text
+    assert f"UUID: {uuid}" in page.text
+    assert "&lt;b&gt;Событие найдено&lt;/b&gt;" in page.text
+    assert "<b>Событие найдено</b>" not in page.text
+    assert "Collector: Найдено" not in request("GET", "/incidents?inc=INC999").text
+
+    assert request(
+        "POST", "/incidents/check/1/delete", data={"inc": "INC000123"}
+    ).status_code == 403
+    assert request(
+        "POST", "/incidents/check/1/delete", data={"csrf_token": token, "inc": "INC999"}
+    ).status_code == 303
+    assert "Collector: Найдено" in request("GET", "/incidents?inc=INC000123").text
+    assert request(
+        "POST", "/incidents/check/1/delete", data={"csrf_token": token, "inc": "INC000123"}
+    ).status_code == 303
+    page = request("GET", "/incidents?inc=INC000123")
+    assert "Collector: Найдено" not in page.text
+    assert "сохранённых проверок" in page.text
+
+
+def test_secondary_proposes_recording_check_with_uuid_without_storing_ticket(tmp_path, monkeypatch):
+    db = tmp_path / "incidents.sqlite3"
+    monkeypatch.setattr(webapp, "INCIDENT_DB", db)
+    uuid = "12345678-1234-5678-1234-567812345678"
+    response = request(
+        "POST",
+        "/secondary",
+        data={
+            "csrf_token": webapp.app.state.csrf_token,
+            "product": "recording",
+            "window": "60",
+            "effective_ticket_text": valid_ticket(),
+            "call_uuid": uuid,
+            "secondary_mode": "mgw",
+        },
+    )
+
+    assert response.status_code == 200
+    assert re.search(
+        rf'action="/incidents/check"[^<]*<input[^>]+>.*?name="uuid" value="{uuid}"',
+        response.text, re.S,
+    )
+    assert not db.exists()
+
+
+def test_incident_draft_is_optional_and_only_uses_selected_checks(tmp_path, monkeypatch):
+    db = tmp_path / "incidents.sqlite3"
+    monkeypatch.setattr(webapp, "INCIDENT_DB", db)
+    monkeypatch.delenv("L2TOOL_LLM_PORT", raising=False)
+    monkeypatch.delenv("L2TOOL_LLM_MODEL", raising=False)
+    token = webapp.app.state.csrf_token
+    fields = {"csrf_token": token, "inc": "INC000123", "status": "found"}
+    for source in ("Collector", "MGW"):
+        assert request(
+            "POST", "/incidents/check", data={**fields, "source": source}
+        ).status_code == 303
+    page = request("GET", "/incidents?inc=INC000123")
+    assert "Скопировать сводку" in page.text
+    assert "Черновик комментария" not in page.text
+    selected_fields = {**fields, "checks": "2"}
+    assert request("POST", "/incidents/draft", data=selected_fields).status_code == 404
+
+    monkeypatch.setenv("L2TOOL_LLM_PORT", "8080")
+    monkeypatch.setenv("L2TOOL_LLM_MODEL", "qwen")
+
+    def draft(config, selected):
+        assert config == (8080, "qwen")
+        assert [row["source"] for row in selected] == ["MGW"]
+        return "<b>Только MGW</b>"
+
+    monkeypatch.setattr(webapp.incident_draft, "make_draft", draft)
+    assert request("POST", "/incidents/draft", data=fields).status_code == 400
+    assert request(
+        "POST", "/incidents/draft", data={**selected_fields, "inc": "INC999"}
+    ).status_code == 400
+    page = request("POST", "/incidents/draft", data=selected_fields)
+    assert page.status_code == 200
+    assert "&lt;b&gt;Только MGW&lt;/b&gt;" in page.text
+    assert "Скопировать сводку" in page.text
+    assert "Только MGW" not in request("GET", "/incidents?inc=INC000123").text
+
+    def unavailable(*_):
+        raise ValueError("Локальная модель не ответила.")
+
+    monkeypatch.setattr(webapp.incident_draft, "make_draft", unavailable)
+    page = request("POST", "/incidents/draft", data=selected_fields)
+    assert page.status_code == 502
+    assert "Локальная модель не ответила." in page.text
+    assert "Скопировать сводку" in page.text
+
+
+def test_incident_attachments_are_scoped_and_excluded_from_summary(tmp_path, monkeypatch):
+    db = tmp_path / "incidents.sqlite3"
+    monkeypatch.setattr(webapp, "INCIDENT_DB", db)
+    fields = {"csrf_token": webapp.app.state.csrf_token, "inc": "INC000123"}
+    assert request(
+        "POST", "/incidents/check", data={**fields, "source": "Collector", "status": "found"}
+    ).status_code == 303
+    attach = "/incidents/check/1/attachment"
+    assert request("GET", "/incidents?inc=INC000123").status_code == 200
+    assert request("POST", attach, data={**fields, "excerpt": "x" * 4001}).status_code == 400
+    assert request(
+        "POST", attach, data={**fields, "inc": "INC000124", "excerpt": "wrong"}
+    ).status_code == 400
+    assert request(
+        "POST", attach, data={**fields, "caption": "Один фрагмент", "excerpt": "<log>sample</log>"}
+    ).status_code == 303
+    assert request(
+        "POST", attach, data=fields, files={"image": ("screen.png", b"not an image", "image/png")}
+    ).status_code == 400
+
+    encoded = io.BytesIO()
+    Image.new("RGB", (200, 80)).save(encoded, "PNG")
+    assert request(
+        "POST", attach, data={**fields, "caption": "Скрин"},
+        files={"image": ("screen.png", encoded.getvalue(), "image/png")},
+    ).status_code == 303
+
+    page = request("GET", "/incidents?inc=INC000123")
+    assert "&lt;log&gt;sample&lt;/log&gt;" in page.text
+    summary = re.search(r'<pre id="incident-summary" hidden>(.*?)</pre>', page.text, re.S)[1]
+    assert "sample" not in summary
+    assert "Скрин" not in summary
+
+    image_url = "/incidents/check/1/attachment/2/image"
+    image = request("GET", image_url + "?inc=INC000123")
+    assert image.status_code == 200
+    assert image.headers["content-type"] == "image/webp"
+    assert image.headers["cache-control"] == "no-store"
+    with Image.open(io.BytesIO(image.content)) as decoded:
+        assert decoded.size == (200, 80)
+    assert request("GET", image_url + "?inc=INC000124").status_code == 404
+
+    assert request("POST", "/incidents/check/1/attachment/1/delete", data=fields).status_code == 303
+    assert "sample" not in request("GET", "/incidents?inc=INC000123").text
+    assert request("POST", "/incidents/check/1/delete", data=fields).status_code == 303
+    assert request("GET", image_url + "?inc=INC000123").status_code == 404
+    with webapp.incident_history._connect(db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM incident_attachments").fetchone()[0] == 0

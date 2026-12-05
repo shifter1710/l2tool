@@ -1,0 +1,73 @@
+<section class="incident-attachments" aria-label="Вложения к проверке">
+  {% set saved = attachments.get(check.id, []) %}
+  <h3>Вложения{% if saved %} · {{ saved|length }}{% endif %}</h3>
+  {% if saved %}
+    <ul class="incident-evidence-list">
+      {% for item in saved %}
+        <li class="incident-evidence">
+          {% if item.kind == 'image' %}
+            {% set image_url = '/incidents/check/' ~ check.id ~ '/attachment/' ~ item.id ~ '/image?inc=' ~ incident %}
+            <a class="incident-thumbnail" href="{{ image_url }}" target="_blank" rel="noopener">
+              <img src="{{ image_url }}" alt="{{ item.caption or 'Скрин проверки' }}" loading="lazy">
+            </a>
+            <p><strong>Скрин</strong>{% if item.caption %} · {{ item.caption }}{% endif %}</p>
+          {% else %}
+            <details>
+              <summary><strong>Фрагмент лога</strong>{% if item.caption %} · {{ item.caption }}{% endif %}</summary>
+              <pre class="incident-excerpt">{{ item.excerpt }}</pre>
+            </details>
+          {% endif %}
+          <form method="post" action="/incidents/check/{{ check.id }}/attachment/{{ item.id }}/delete">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="inc" value="{{ incident }}">
+            <button type="submit" class="copy-link">Удалить вложение</button>
+          </form>
+        </li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+
+  <div class="incident-attachment-actions">
+    <details>
+      <summary>Добавить скрин</summary>
+      <form method="post" action="/incidents/check/{{ check.id }}/attachment" enctype="multipart/form-data">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="inc" value="{{ incident }}">
+        <label><span>Файл PNG, JPEG или WebP · до 5 МиБ</span>
+          <input type="file" name="image" data-incident-image accept="image/png,image/jpeg,image/webp" required>
+        </label>
+        <button type="button" class="copy-link incident-paste" data-incident-paste hidden>
+          Вставить скрин: нажмите здесь, затем Ctrl+V
+        </button>
+        <p data-incident-paste-status aria-live="polite"></p>
+        <label><span>Что показывает скрин</span><input name="caption" maxlength="240"></label>
+        <button type="submit" class="secondary-button">Сохранить скрин</button>
+      </form>
+    </details>
+    <details>
+      <summary>Добавить фрагмент лога</summary>
+      <form method="post" action="/incidents/check/{{ check.id }}/attachment">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="inc" value="{{ incident }}">
+        <div data-incident-log-picker hidden>
+          <label><span>Открыть текстовый файл UTF-8 · до 1 МиБ</span>
+            <input type="file" data-incident-log-file accept=".log,.txt,.json,.jsonl,text/plain,application/json">
+          </label>
+          <p>Файл читается только в браузере. Выделите нужные строки мышью или клавиатурой.</p>
+          <label data-incident-preview-wrap hidden><span>Предпросмотр файла</span>
+            <textarea data-incident-log-preview readonly rows="7"></textarea>
+          </label>
+          <button type="button" class="copy-link" data-incident-select-log hidden>
+            Взять выделенный фрагмент
+          </button>
+          <p data-incident-log-status aria-live="polite"></p>
+        </div>
+        <label><span>Что подтверждает фрагмент</span><input name="caption" maxlength="240"></label>
+        <label><span>Фрагмент · до 4000 символов</span>
+          <textarea name="excerpt" rows="4" maxlength="4000" required></textarea>
+        </label>
+        <button type="submit" class="secondary-button">Сохранить фрагмент</button>
+      </form>
+    </details>
+  </div>
+</section>
