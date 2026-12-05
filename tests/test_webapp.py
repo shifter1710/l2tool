@@ -1955,6 +1955,9 @@ def test_repeated_description_offers_previous_case_before_saving_another():
     assert repeat.status_code == 200
     assert "В истории есть такое описание" in repeat.text
     assert "Продолжить INC000123" in repeat.text
+    assert "data-case-choice" in repeat.text
+    assert 'type="radio" name="case_decision"' not in repeat.text
+    assert "Создать отдельный кейс" in repeat.text
     assert "Проверок: 1" in repeat.text
     assert f'href="/incidents?inc={original}"' in repeat.text
     assert "data-local-case=" not in repeat.text

@@ -429,6 +429,8 @@
     (event) => {
       const form = event.target;
       if (!(form instanceof HTMLFormElement)) return;
+      // Preserve the clicked button's case_decision in the native form submission.
+      if (form.matches("[data-case-choice]")) return;
       const confirmName = event.submitter?.dataset.confirmDelete;
       if (
         confirmName !== undefined &&
