@@ -2,20 +2,43 @@
 {% extends "_base.html" %}
 
 {% block content %}
-      <h1 class="visually-hidden">Диагностика заявки</h1>
+      <h1 class="home-title">{{ "Диагностика инцидента" if incident_key else "Новая заявка" }}</h1>
 
       {{ error_alert(error) }}
+      {% if incident_key %}{% include "_incident_header.html" %}{% endif %}
 
+      {% if incident %}
+        <div class="case-workspace">
+          {% include "_case_calls.html" %}
+          <div class="case-workspace-detail">
+            {% include "_case_call_selected.html" %}
+            {% include "_case_logs.html" %}
+          </div>
+        </div>
+        {% include "_case_export.html" %}
+        {% include "_case_materials.html" %}
+      {% endif %}
+
+      <div class="home-workspace{% if recent_cases is defined %} home-workspace--with-recent{% endif %}">
       <section class="panel primary-panel">
         <div class="panel-heading">
           <div>
-            <p class="eyebrow">Диагностика</p>
-            <h2>Разбор текста заявки</h2>
-            <p class="panel-note">Вставьте текст заявки — l2tool найдёт номер, дату, время и регион и построит готовые диагностические ссылки.</p>
+            <h2>Текст заявки</h2>
           </div>
         </div>
         <form method="post" action="/analyze#result" class="ticket-form" id="ticket-form" tabindex="-1">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          {% include "_incident_fields.html" %}
+          {% if incident_key %}
+            {% for name, value in form.corrections.items() if value and name != 'event_datetime_picker' %}
+              <input type="hidden" name="override_{{ name }}" value="{{ value }}">
+            {% endfor %}
+          {% endif %}
+          <label class="ticket-field">
+            <span class="visually-hidden">Текст заявки</span>
+            <textarea name="ticket_text" required maxlength="200000" placeholder="Номер клиента (msisdn): ...&#10;Дата и время проблемного звонка: ...&#10;Местонахождение абонента: ...">{{ form.ticket_text }}</textarea>
+          </label>
+
           <div class="form-row">
             <label>
               <span>Продукт</span>
@@ -33,11 +56,6 @@
             </label>
           </div>
 
-          <label class="ticket-field">
-            <span>Текст заявки</span>
-            <textarea name="ticket_text" required maxlength="200000" placeholder="Номер клиента (msisdn): ...&#10;Дата и время проблемного звонка: ...&#10;Местонахождение абонента: ...">{{ form.ticket_text }}</textarea>
-          </label>
-
           <label class="datetime-override">
             <span>Уточнить дату и время звонка <em>необязательно</em></span>
             <input type="datetime-local" name="override_event_datetime_picker" step="60" value="{{ form.corrections.event_datetime_picker|default('') }}">
@@ -49,6 +67,30 @@
           </div>
         </form>
       </section>
+
+      {% if recent_cases is defined %}
+        <aside class="panel recent-cases" aria-labelledby="recent-cases-title">
+          <div class="panel-heading compact-heading">
+            <h2 id="recent-cases-title">Недавние кейсы</h2>
+            <a href="/incidents">Весь архив <span aria-hidden="true">→</span></a>
+          </div>
+          {% if recent_cases_unavailable %}
+            <p class="panel-note">История временно недоступна.</p>
+          {% elif recent_cases %}
+            <ul>
+              {% for item in recent_cases %}
+                <li><a href="/?case={{ item.id|urlencode }}">
+                  <strong>{{ item.title }}</strong>
+                  <small>{{ item.inc or item.id }}{% if item.recorded_at %} · {{ item.recorded_at[:10] }}{% endif %}</small>
+                </a></li>
+              {% endfor %}
+            </ul>
+          {% else %}
+            <p class="panel-note">Здесь появятся сохранённые инциденты.</p>
+          {% endif %}
+        </aside>
+      {% endif %}
+      </div>
 
       <p id="result-status" class="visually-hidden" role="status"></p>
       <div id="result-zone">

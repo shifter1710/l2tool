@@ -1,0 +1,40 @@
+<section id="case-export" class="panel incident-panel" aria-labelledby="case-export-title"
+         data-export-url="/incidents/{{ incident.id|urlencode }}/export">
+  <h3 id="case-export-title">Обезличенная история инцидента</h3>
+  <fieldset class="export-scope">
+    <legend>Состав истории</legend>
+    <label><input type="radio" name="export-mode" data-export-mode value="full" checked autocomplete="off"> Полная история</label>
+    <label><input type="radio" name="export-mode" data-export-mode value="partial" autocomplete="off"> Выбранные логи</label>
+  </fieldset>
+  <p class="field-hint" data-export-full>Заявка, контекст, звонки, проверки, заметки, итог, отчёты RTP и все логи, включая скрытые фильтрами.</p>
+  <div data-export-selection hidden>
+    <p class="field-hint">Частичная история включает только отмеченные логи с источником, подписью, привязкой и заметкой. Остальные разделы исключены.</p>
+    {% for log in case_logs_context.logs|reverse %}
+      <label class="export-choice">
+        <input type="checkbox" data-export-log value="{{ log.id }}" autocomplete="off">
+        <span>Лог {{ loop.index }} · {{ log.source or 'Без источника' }} · {{ log.call_label or 'Весь кейс' }}
+          {% if log.filename or log.caption %} · {{ log.filename or log.caption }}{% endif %}
+          · {{ log.byte_length }} Б
+        </span>
+      </label>
+    {% else %}
+      <p>В кейсе пока нет логов.</p>
+    {% endfor %}
+    <p data-export-count role="status"></p>
+  </div>
+  <div class="case-export-actions">
+    <button type="button" class="secondary-button" data-export-preview>Подготовить предпросмотр</button>
+    <div class="case-export-actions" data-export-output hidden>
+      <button type="button" data-export-copy>Скопировать историю</button>
+      <button type="button" class="secondary-button" data-export-format="md">Скачать MD</button>
+      <button type="button" class="secondary-button" data-export-format="txt">Скачать TXT</button>
+    </div>
+  </div>
+  <p data-export-status role="status"></p>
+  <div class="case-export-result" data-export-result hidden>
+    <p data-export-details></p>
+    <p class="field-hint">Исключены изображения, исходные имена файлов и диагностические ссылки. Просмотрите текст перед передачей. Проверка может пропустить данные в свободном тексте.</p>
+    <label for="case-export-text">Предпросмотр истории</label>
+    <textarea id="case-export-text" data-export-text readonly spellcheck="false" rows="12"></textarea>
+  </div>
+</section>

@@ -437,3 +437,18 @@ def test_parse_multiple_datetimes_across_dates():
         "2026-09-13T10:00:00",
         "2026-09-14T12:30:00",
     ]
+
+
+def test_short_participants_keep_leading_zero_and_do_not_become_client_id():
+    code = "0900"
+    other = str(222)
+    ctx = parser.parse(
+        f"Номер клиента (msisdn): {code}\n"
+        f"Номер звонящего (А): {code}, {other}\n"
+        f"Номер принимающего звонок (Б): {other} (короткий номер)"
+    )
+    assert ctx["phone_a_values"] == [code, other]
+    assert ctx["phone_b"] == other
+    assert ctx["msisdn"] is None
+    assert not ctx["phone_a_partial"]
+    assert parser.extract_phone_values("11, 06, 2026 10:25", allow_short=True) == []

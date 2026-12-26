@@ -8,6 +8,7 @@ runbook.json
 tickets/
 notes/
 history/
+.l2tool-history/
 cases/
 *.ticket.txt
 *.parsed.json

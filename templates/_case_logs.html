@@ -1,0 +1,153 @@
+{% macro quick_log(source, import_id=none, call_index=none, source_link='') %}
+  <a class="case-log-add-link" href="#case-log-input" data-case-log-add
+     data-source="{{ source }}" data-source-link="{{ source_link }}"
+     {% if import_id is not none and call_index is not none %}data-call-ref="{{ import_id }}:{{ call_index }}"{% endif %}>Добавить лог</a>
+{% endmacro %}
+
+{% macro binding(current, calls) %}
+  <div class="case-log-binding">
+    <label>Источник
+      <input name="source" list="case-log-sources" value="{{ current.get('source', '') }}" maxlength="120">
+    </label>
+    <label>Звонок
+      <select name="call_ref">
+        <option value="">Весь инцидент</option>
+        {% for call in calls %}
+          <option value="{{ call.ref }}"{% if current.get('call_ref') == call.ref %} selected{% endif %}>{{ call.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+  </div>
+  <input type="hidden" name="source_link" value="{{ current.get('source_link', '') }}">
+  <label>Заметка
+    <input name="note" value="{{ current.get('note', '') }}" maxlength="4000">
+  </label>
+{% endmacro %}
+
+{% if incident and case_logs_context is defined %}
+  {% set calls = case_logs_context.calls %}
+  {% set input = log_input|default({}) %}
+  {% set base = '/incidents/' ~ incident.id|urlencode ~ '/logs' %}
+  {% set visible_logs = case_logs_context.logs|selectattr('call_ref', 'equalto', active_call_ref)|list
+                        if active_call_ref else case_logs_context.logs %}
+  {% set selected_binding = {'call_ref': active_call_ref} if active_call_ref else {} %}
+  {% set sources = visible_logs|map(attribute='source')|reject('equalto', '')|unique|list %}
+  <section id="case-logs" class="panel incident-panel">
+    <div class="panel-heading">
+      <div><h3>Логи</h3><p class="case-log-hint">{{ active_call.label if active_call else "Весь кейс" }}</p></div>
+      <span class="case-log-count">{{ visible_logs|length }}</span>
+    </div>
+    {% if log_errors %}
+      <ul class="case-log-errors" role="alert">
+        {% for issue in log_errors %}<li>{{ issue.name }} — {{ issue.message }}</li>{% endfor %}
+      </ul>
+    {% endif %}
+    <datalist id="case-log-sources">
+      {% for source in sources %}<option value="{{ source }}"></option>{% endfor %}
+    </datalist>
+    <details class="incident-row" data-log-add-panel{% if continue_to == 'logs' or not visible_logs or (log_errors and not input.get('binding_id')) %} open{% endif %}>
+      <summary>Добавить лог</summary>
+      <form class="case-log-form" method="post" enctype="multipart/form-data" action="{{ base }}#case-logs" data-log-upload>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        {% if active_call_ref %}<input type="hidden" name="view_ref" value="{{ active_call_ref }}">{% endif %}
+        {{ binding(input if input and not input.get('binding_id') else selected_binding, calls) }}
+        <label for="case-log-input">Фрагмент лога</label>
+        <textarea id="case-log-input" name="excerpt" rows="5" spellcheck="false">
+{{ input.get('excerpt', '') }}</textarea>
+        <label class="case-log-drop" data-log-drop>
+          <span>Выберите или перетащите файлы</span>
+          <input type="file" name="files" accept=".txt,.log,.json,.csv" multiple>
+        </label>
+        <p class="case-log-hint">TXT, LOG, JSON или CSV в UTF-8. До 1 МиБ на запись, до 8 файлов за раз.</p>
+        <p data-log-files role="status" hidden></p>
+        <button type="submit">Сохранить логи</button>
+      </form>
+    </details>
+
+    {% if not visible_logs %}
+      <p class="case-log-hint">{{ "К этому звонку пока нет привязанных логов." if active_call_ref else "В кейсе пока нет логов." }}</p>
+    {% endif %}
+    {% if visible_logs %}
+      <div class="case-log-filter" data-log-controls hidden>
+        <label>Поиск по списку логов
+          <input type="search" data-log-list-search placeholder="Источник, имя или заметка">
+        </label>
+        <label>Фильтр по источнику
+          <select data-log-source-filter>
+            <option value="">Все источники</option>
+            {% for source in sources %}<option value="{{ source }}">{{ source }}</option>{% endfor %}
+          </select>
+        </label>
+        <button type="button" class="secondary-button" data-log-filter-clear hidden>Сбросить фильтры</button>
+        <p data-log-filter-empty hidden role="status">Логов по выбранным фильтрам нет.</p>
+      </div>
+    {% endif %}
+    {% for item in visible_logs %}
+      {% set failed_binding = input.get('binding_id')|string == item.id|string %}
+      <details class="incident-row case-log-item" id="case-log-{{ item.id }}" data-log-item data-source="{{ item.source }}" data-search-text="{{ [item.source, item.filename, item.caption, item.note]|join(' ') }}"{% if failed_binding %} open{% endif %}>
+        <summary>
+          <strong>{{ item.source or 'Весь инцидент' }}</strong>
+          <span>{{ item.call_label or '' }}</span>
+          <span>{{ item.filename or item.caption or 'Текстовый фрагмент' }}</span>
+          <span class="case-log-count">{{ item.byte_length }} Б</span>
+        </summary>
+        <p class="case-log-note">{{ item.note or '' }}</p>
+        <div class="case-log-view" data-log-view data-format="{{ item.format }}">
+          <div class="case-log-mode">
+            <label hidden data-log-switch>
+              <input type="checkbox" autocomplete="off" data-log-sanitized="{{ base }}/{{ item.id }}/sanitized">
+              Обезличенный текст
+            </label>
+            <a data-log-original href="{{ base }}/{{ item.id }}/original" target="_blank" rel="noopener noreferrer">Открыть оригинал</a>
+          </div>
+          <p class="case-log-hint" data-log-privacy role="status" hidden></p>
+          <div class="case-log-reader" data-log-reader hidden>
+            <div class="case-log-tools">
+              <label>Поиск в логе<input type="search" data-log-search placeholder="Текст или UUID"></label>
+              <label>Строки
+                <select data-log-level>
+                  <option value="">Все</option>
+                  <option value="warn">WARN</option>
+                  <option value="error">ERROR</option>
+                </select>
+              </label>
+              <label data-log-json-option hidden><input type="checkbox" data-log-json> Форматировать JSON</label>
+            </div>
+            <p data-log-status role="status"></p>
+            <ol class="case-log-lines" data-log-lines aria-label="Строки лога"></ol>
+            <div class="case-log-pages" data-log-pages hidden>
+              <button type="button" class="secondary-button" data-log-previous>Назад</button>
+              <button type="button" class="secondary-button" data-log-next>Дальше</button>
+            </div>
+            <button type="button" class="secondary-button" data-log-retry hidden>Повторить загрузку</button>
+          </div>
+        </div>
+        <div class="case-log-suggestion">
+          <button type="button" class="secondary-button" data-log-hint="{{ base }}/{{ item.id }}/hint"
+                  {% if not hints_configured %}disabled{% endif %}>Что проверить дальше?</button>
+          <p class="case-log-hint">
+            {% if hints_configured %}
+              Локальная модель получит только проверенный обезличенный текст этого лога.
+            {% else %}
+              Локальная модель не настроена. Для подсказок укажите порт и имя модели при запуске.
+            {% endif %}
+          </p>
+          <p class="case-log-hint" data-hint-status role="status"></p>
+          <div data-hint-result hidden>
+            <strong>Предположения модели · требуют проверки</strong>
+            <p></p>
+          </div>
+        </div>
+        <details class="case-log-edit"{% if failed_binding %} open{% endif %}>
+          <summary>Изменить привязку и заметку</summary>
+          <form class="case-log-form" method="post" action="{{ base }}/{{ item.id }}/binding#case-log-{{ item.id }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            {% if active_call_ref %}<input type="hidden" name="view_ref" value="{{ active_call_ref }}">{% endif %}
+            {{ binding(input if failed_binding else item, calls) }}
+            <button type="submit" class="secondary-button">Сохранить привязку</button>
+          </form>
+        </details>
+      </details>
+    {% endfor %}
+  </section>
+{% endif %}

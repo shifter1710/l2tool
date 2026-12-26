@@ -11,6 +11,11 @@ base_url = "https://dashboards.example.local/app/data-explorer/discover"
 bff = "bff-example"
 myconnect = "myconnect-example"
 sip_stack = "sip-stack-example"
+# Индекс calls для ссылки «Calls hash» в пакетной обработке
+# потерянных звонков. Без этого ключа ссылка не строится: строка остаётся
+# без ссылки, а в предупреждениях таблицы будет подсказка. Base URL Discover
+# берётся из opensearch.base_url (либо из ссылки сервиса bff).
+calls = "example-calls-*"
 
 # Окно каждой ссылки OpenSearch задаётся в минутах относительно времени звонка.
 [services.sip_stack]

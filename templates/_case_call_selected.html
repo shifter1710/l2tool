@@ -1,0 +1,34 @@
+{% from "_case_materials.html" import quick_check %}
+{% from "_case_logs.html" import quick_log %}
+  {% if call_selected %}
+    <section id="case-call-links" class="panel case-call-detail">
+      <h4>{{ call_selected.title }}</h4>
+      {% if call_selected.rtp_available or call_selected.rtp_report %}
+        <section id="case-rtp" class="incident-row" aria-labelledby="case-rtp-title">
+          <h5 id="case-rtp-title">RTP-анализ</h5>
+          {% if call_selected.rtp_available %}
+          <form method="post" action="/incidents/call-history/{{ call_selected.import_id }}/calls/{{ call_selected.call_index }}/rtp?inc={{ incident.id|urlencode }}#case-rtp">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <label>JSON ответа RTPengine
+              <textarea name="rtp_json" rows="5" spellcheck="false" autocomplete="off" required></textarea>
+            </label>
+            <p class="field-hint">До 1 МиБ текста UTF-8.</p>
+            <button type="submit" class="secondary-button">Проанализировать RTP</button>
+          </form>
+          {% endif %}
+          {% if call_selected.rtp_report %}
+            <h6>Отчёт выбранного звонка</h6>
+            <pre data-rtp-report>{{ call_selected.rtp_report }}</pre>
+          {% endif %}
+        </section>
+      {% endif %}
+      {% for warning in call_selected.warnings %}<p role="alert">{{ warning }}</p>{% endfor %}
+      {% for link in call_selected.links %}
+        <p><a href="{{ link.url }}" target="_blank" rel="noopener noreferrer">{{ link.title }}</a></p>
+        {{ quick_log(link.title, call_selected.import_id, call_selected.call_index, link.url) }}
+        {{ quick_check(incident.id, csrf_token, link.title, link.url, call_selected.import_id, link.window) }}
+      {% else %}
+        <p>Ссылки недоступны.</p>
+      {% endfor %}
+    </section>
+  {% endif %}

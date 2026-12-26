@@ -672,3 +672,19 @@ def test_two_slot_block_single_caller_unchanged():
 
     assert len(links) == 1
     assert "9209264847" in unquote(links[0])
+
+
+def test_pair_link_keeps_short_code_and_never_uses_duplicate_fallback():
+    source = validate_source(values(example_url=grafana_dashboard_phone_pair(), sample_value=""))
+    code = "0900"
+    for a, b, client, first, second in (
+        (code, PHONE, PHONE, code, PHONE[1:]),
+        (None, PHONE, PHONE, PHONE[1:], ""),
+        (None, PHONE, None, PHONE[1:], ""),
+        (PHONE, None, PHONE, PHONE[1:], ""),
+    ):
+        ctx = context(phone=a, phone_b=b)
+        ctx["msisdn"] = client
+        query = parse_qs(urlsplit(build_source_links(source, ctx)[0]).query, keep_blank_values=True)
+        assert query["var-phone"] == [first]
+        assert query["var-second_phone"] == [second]

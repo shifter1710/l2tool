@@ -1,0 +1,112 @@
+{% macro day_rows(days, upload, incident, rtp_configured) %}
+  {% for day, rows in days %}
+    <h4>{{ day }} · МСК</h4>
+    <ul class="case-call-rows">
+      {% for row in rows %}
+        {% set ref = upload.id ~ ":" ~ row.index %}
+        <li data-case-call-row data-call-day="{{ day }}">
+          <a class="case-call-select" href="/incidents/call-history/{{ upload.id }}/calls/{{ row.index }}?inc={{ incident.id|urlencode }}#case-call-links"{% if active_call_ref == ref %} aria-current="true"{% endif %}>
+            <time>{{ row.call.started_at.strftime('%H:%M:%S') }}</time> · {{ row.title }}
+            {% for badge in row.badges %} · {{ badge }}{% endfor %}
+          </a>
+          {% if rtp_configured and row.rtp_eligible %}
+            · <a data-rtp-link href="/incidents/call-history/{{ upload.id }}/calls/{{ row.index }}?inc={{ incident.id|urlencode }}#case-rtp">RTP-анализ</a>
+          {% endif %}
+        </li>
+      {% endfor %}
+    </ul>
+  {% endfor %}
+{% endmacro %}
+{% macro preview_days(days) %}
+  {% for day, rows in days %}
+    <h5>{{ day }} · МСК</h5>
+    <ul class="case-call-rows">
+      {% for row in rows %}
+        <li><time>{{ row.call.started_at.strftime('%H:%M:%S') }}</time> · {{ row.title }}
+          {% for badge in row.badges %} · {{ badge }}{% endfor %}</li>
+      {% endfor %}
+    </ul>
+  {% endfor %}
+{% endmacro %}
+<section id="case-call-history" class="panel incident-panel">
+  <h3>История звонков</h3>
+  <a class="case-all-link" href="/?case={{ incident.id|urlencode }}#case-logs"{% if not active_call_ref %} aria-current="true"{% endif %}>Весь кейс</a>
+  {% if call_imports %}
+    <label class="case-call-search" data-case-call-tools hidden>Поиск по звонкам
+      <input type="search" data-case-call-search placeholder="Номер, дата или время">
+    </label>
+    <p data-case-call-empty hidden role="status">Совпадений среди показанных звонков нет.</p>
+  {% else %}
+    <p class="field-hint">Звонки ещё не добавлены. Общие материалы доступны в этом кейсе.</p>
+  {% endif %}
+  {% if calls_error %}<p role="alert">{{ calls_error }}</p>{% endif %}
+  {% if calls_notice %}<p role="status">{{ calls_notice }}</p>{% endif %}
+  {% if call_context.missing %}
+    <p>Перед импортом уточните данные кейса: {{ call_context.missing|join(', ') }}.</p>
+    <a href="/?case={{ incident.id|urlencode }}#ticket-form" target="_blank" rel="noopener">Уточнить данные в новой вкладке</a>
+  {% endif %}
+  <details {% if continue_to == 'calls' or calls_error or calls_input or not call_imports %}open{% endif %}>
+    <summary>Добавить историю звонков</summary>
+    <form id="case-calls-import" method="post" action="/incidents/call-history#case-call-history" enctype="multipart/form-data">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="inc" value="{{ incident.id }}">
+      {% if calls_preview_token %}<input type="hidden" name="preview_token" value="{{ calls_preview_token }}">{% endif %}
+      <p class="field-hint">Для импорта используются данные сохранённого инцидента. Время в выгрузке и списках звонков — МСК.</p>
+      <label>Текст выгрузки<textarea name="history" id="case-calls-input" rows="4" maxlength="1048576">{{ calls_input|default('') }}</textarea></label>
+      <label>Или файл UTF-8 до 1 МиБ<input type="file" name="file" accept=".txt,.log,text/plain"></label>
+      <button type="submit" class="secondary-button" name="mode" value="preview">Разобрать звонки</button>
+    </form>
+  </details>
+  {% if calls_preview is defined %}
+    <section id="case-calls-preview" class="case-calls-preview" aria-labelledby="case-calls-preview-title">
+      <h4 id="case-calls-preview-title">Предпросмотр импорта</h4>
+      <p>Новых звонков · {{ calls_preview.total }} · Дублей · {{ calls_preview.duplicates }} · Пропущено записей · {{ calls_preview.unrecognized }}</p>
+      {% if calls_preview.hidden %}<p>Скрыто строк: {{ calls_preview.hidden }}. Они будут сохранены.</p>{% endif %}
+      {% if calls_preview.total %}
+        <div class="case-calls-preview-groups">
+          <div>
+            <h4>В окне · {{ calls_preview.inside }}</h4>
+            {{ preview_days(calls_preview.days) }}
+          </div>
+          <div>
+            <h4>Вне окна · {{ calls_preview.outside }}</h4>
+            {{ preview_days(calls_preview.other_days) }}
+          </div>
+        </div>
+        <p>Сохранятся новые звонки обеих групп.</p>
+        <button type="submit" name="mode" value="commit" form="case-calls-import">Сохранить звонки</button>
+      {% else %}
+        <p>Новых звонков нет.</p>
+      {% endif %}
+      <a href="#case-calls-input">Изменить текст</a>
+    </section>
+  {% endif %}
+  {% for upload in call_imports %}
+    <details class="incident-row" {% if loop.first %}open{% endif %}>
+      <summary>Звонков · {{ upload.total }} · в периоде кейса · {{ upload.inside }} · вне периода · {{ upload.outside }}</summary>
+      {% if upload.unrecognized %}<p>Пропущено нераспознанных записей: {{ upload.unrecognized }}.</p>{% endif %}
+      {% if upload.hidden %}<p>Скрыто строк: {{ upload.hidden }}.</p>{% endif %}
+      {% if not call_context.periods %}<p>Время события не определено.</p>{% endif %}
+      {{ day_rows(upload.days, upload, incident, rtp_configured) }}
+      {% if upload.other_days %}
+        <details {% if not upload.inside %}open{% endif %}>
+          <summary>{% if call_context.periods %}Вне периода{% else %}Звонки по дням{% endif %} · {{ upload.outside }}</summary>
+          {{ day_rows(upload.other_days, upload, incident, rtp_configured) }}
+        </details>
+      {% endif %}
+      {% if upload.has_original %}<p><a href="/incidents/call-history/{{ upload.id }}?inc={{ incident.id|urlencode }}">Скачать исходную выгрузку</a></p>{% endif %}
+      {% if upload.linked_checks or upload.linked_logs %}
+        {% if upload.linked_checks %}<p>Связанных проверок: {{ upload.linked_checks }}. Удаление недоступно.</p>{% endif %}
+        {% if upload.linked_logs %}
+          <p>Связанных логов: {{ upload.linked_logs }}. Перед удалением измените их привязку в <a href="#case-logs">разделе логов</a>.</p>
+        {% endif %}
+      {% else %}
+        <form method="post" action="/incidents/call-history/{{ upload.id }}/delete#case-call-history">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="inc" value="{{ incident.id }}">
+          <button type="submit" class="secondary-button" data-confirm="Удалить эту выгрузку?">Удалить выгрузку</button>
+        </form>
+      {% endif %}
+    </details>
+  {% endfor %}
+</section>

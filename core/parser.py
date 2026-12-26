@@ -107,18 +107,28 @@ def extract_phone_values(value: str | None, allow_short: bool = False):
     if is_empty_phone_value(value):
         return []
 
-    candidates = re.findall(r"(?<!\d)(?:[78]\d{10}|\d{10}|\d{7})(?!\d)", value)
-    # Номера, записанные с разделителями — «+ 7 999 100 00 01» или
-    # «+7 (999) 100-00-01»: сплошной цифровой последовательности нет,
-    # добираем по сегментам между запятыми, точками с запятой и переносами.
-    for segment in re.split(r"[,;\n]", value):
+    candidates = []
+    # Короткий код принимаем только как отдельное значение в поле участника,
+    # не как часть даты, времени, длинного номера или произвольного текста.
+    without_comma_dates = re.sub(
+        r"(?<![0-9])[0-9]{1,2}\s*,\s*[0-9]{1,2}\s*,\s*(?:[0-9]{4}|[0-9]{2})(?![0-9])",
+        " ", value,
+    )
+    for segment in re.split(r"[,;\n]", without_comma_dates):
+        stripped = segment.strip()
+        short = re.fullmatch(r"([0-9]{3,6})(?:\s*\([^()]*\))?", stripped)
+        if allow_short and short:
+            candidates.append(short[1])
+            continue
+        direct = re.findall(r"(?<!\d)(?:[78]\d{10}|\d{10}|\d{7})(?!\d)", segment)
+        candidates.extend(direct)
         digits = re.sub(r"\D", "", segment)
         if len(digits) in (10, 11) and digits not in candidates:
             candidates.append(digits)
 
     values = []
     for candidate in candidates:
-        if allow_short and len(candidate) == 7:
+        if allow_short and 3 <= len(candidate) <= 7:
             normalized = candidate
         else:
             normalized = normalize_phone(candidate)

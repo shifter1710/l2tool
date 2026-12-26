@@ -1,0 +1,105 @@
+{% macro status_options(selected='needs_check') %}
+  {% for key, title in [('needs_check', 'Нужна проверка'), ('found', 'Найдено'), ('not_found', 'Не найдено')] %}
+    <option value="{{ key }}"{% if selected == key %} selected{% endif %}>{{ title }}</option>
+  {% endfor %}
+{% endmacro %}
+
+{% macro quick_check(case_id, csrf_token, source, link, import_id=None, search_window='') %}
+  <details class="case-quick-check">
+    <summary>Добавить проверку</summary>
+    <form method="post" action="/incidents/{{ case_id|urlencode }}/check#case-materials">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="source" value="{{ source }}">
+      <input type="hidden" name="source_link" value="{{ link }}">
+      <input type="hidden" name="search_window" value="{{ search_window }}">
+      {% if import_id is not none %}<input type="hidden" name="import_id" value="{{ import_id }}">{% endif %}
+      <label>Результат<select name="status">{{ status_options() }}</select></label>
+      <label>Заметка<textarea name="note" rows="2" maxlength="4000"></textarea></label>
+      <button type="submit">Сохранить проверку</button>
+    </form>
+  </details>
+{% endmacro %}
+
+{% macro material_form(case_id, csrf_token, check_id=None, input={}) %}
+  <details class="incident-row"{% if input.get('action') == 'material' and input.get('check_id') == check_id %} open{% endif %}>
+    <summary>Добавить материал</summary>
+    {% set current = input if input.get('action') == 'material' and input.get('check_id') == check_id else {} %}
+    <form method="post" enctype="multipart/form-data" action="/incidents/{{ case_id|urlencode }}/material#case-materials">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {% if check_id is not none %}<input type="hidden" name="check_id" value="{{ check_id }}">{% endif %}
+      <label>Подпись<input name="caption" maxlength="240" value="{{ current.get('caption', '') }}"></label>
+      <label>Фрагмент лога<textarea name="excerpt" rows="4" maxlength="1048576">{{ current.get('excerpt', '') }}</textarea></label>
+      <label>Или скрин до 5 МиБ<input type="file" name="image" accept="image/png,image/jpeg,image/webp"></label>
+      <button type="submit">Сохранить материал</button>
+    </form>
+  </details>
+{% endmacro %}
+
+{% if incident %}
+  {% set materials_data = materials_input|default({}) %}
+  {% set current = materials_data if materials_data.get('action') == 'check' else {} %}
+  <section id="case-materials" class="panel incident-panel">
+    <h3>Проверки и материалы</h3>
+    {% if materials_error %}<p role="alert">{{ materials_error }}</p>{% endif %}
+    {% if not incident.inc %}
+      <form method="post" action="/incidents/{{ incident.id|urlencode }}/inc#case-materials">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>Номер INC<input name="inc" maxlength="24" required value="{{ materials_data.get('inc','') }}"></label>
+        {% if materials_candidates %}
+          {% for item in materials_candidates %}<a href="/?case={{ item.id|urlencode }}">{{ item.inc }} · {{ item.id }}</a>{% endfor %}
+          <button type="submit" name="separate" value="1">Привязать INC к этому кейсу отдельно</button>
+        {% else %}
+          <button type="submit">Привязать INC</button>
+        {% endif %}
+      </form>
+    {% endif %}
+
+    <details class="incident-row"{% if current %} open{% endif %}>
+      <summary>Добавить общую проверку</summary>
+      <form method="post" action="/incidents/{{ incident.id|urlencode }}/check#case-materials">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        {% if current.get('import_id') %}<input type="hidden" name="import_id" value="{{ current.import_id }}">{% endif %}
+        <label>Источник<input name="source" maxlength="120" required value="{{ current.get('source','') }}"></label>
+        <label>Ссылка<input name="source_link" type="url" maxlength="16000" value="{{ current.get('source_link','') }}"></label>
+        <label>Окно поиска<input name="search_window" maxlength="160" value="{{ current.get('search_window','') }}"></label>
+        <label>UUID звонка<input name="uuid" maxlength="36" value="{{ current.get('uuid','') }}"></label>
+        <label>Результат<select name="status">{{ status_options(current.get('status','needs_check')) }}</select></label>
+        <label>Заметка<textarea name="note" rows="3" maxlength="4000">{{ current.get('note','') }}</textarea></label>
+        <button type="submit">Сохранить проверку</button>
+      </form>
+    </details>
+    {{ material_form(incident.id, csrf_token, input=materials_data) }}
+    {% for check in incident.checks %}
+      <article id="check-{{ check.id }}" class="incident-row">
+        <strong>{{ check.source }}</strong> · {{ {'needs_check':'Нужна проверка','found':'Найдено','not_found':'Не найдено'}.get(check.status, check.status) }}
+        {% if check.search_window %}<p>{{ check.search_window }}</p>{% endif %}
+        {% if check.uuid %}<p>UUID {{ check.uuid }}</p>{% endif %}
+        {% if check.source_link %}<a href="{{ check.source_link }}" target="_blank" rel="noopener noreferrer">Открыть источник</a>{% endif %}
+        {% if check.note %}<p>{{ check.note }}</p>{% endif %}
+        {% set uuid_candidates = material_call_uuids|default({}) %}
+        {% for item in incident.attachments if item.check_id == check.id %}
+          <div>
+            <a href="/incidents/{{ incident.id|urlencode }}/materials/{{ item.id }}" target="_blank" rel="noopener noreferrer">{{ 'Скрин' if item.kind == 'image' else 'Лог' }}{% if item.caption %} · {{ item.caption }}{% endif %}</a>
+            {% if uuid_candidates.get(item.id) %}
+              <small>UUID звонка из начала лога</small>
+              {% for uuid in uuid_candidates[item.id] %}
+                <button type="button" class="copy-link" data-copy-link="{{ uuid }}"
+                        aria-label="Скопировать UUID {{ uuid }}"><code>{{ uuid }}</code></button>
+              {% endfor %}
+            {% endif %}
+          </div>
+        {% endfor %}
+        {{ material_form(incident.id, csrf_token, check.id, materials_data) }}
+      </article>
+    {% endfor %}
+
+    {% if incident.checks %}
+      <details class="incident-row">
+        <summary>Итог проверок</summary>
+        <pre id="case-check-summary">{% for check in incident.checks %}{{ check.source }} — {{ {'needs_check':'Нужна проверка','found':'Найдено','not_found':'Не найдено'}.get(check.status, check.status) }}{% if check.note %}. {{ check.note }}{% endif %}
+{% endfor %}</pre>
+        <button type="button" class="copy-link" data-copy-target="case-check-summary"><span data-copy-label>Скопировать итог</span></button>
+      </details>
+    {% endif %}
+  </section>
+{% endif %}

@@ -1,0 +1,38 @@
+{% if pending_draft %}
+  <section class="panel incident-panel">
+    <h3>Сохранение инцидента</h3>
+    {% if candidates %}
+      <p role="status">Найденные инциденты</p>
+      {% for item in candidates %}
+        <a href="/?case={{ item.id|urlencode }}{% if continue_to == 'calls' %}&amp;continue_to=calls#case-call-history{% elif continue_to == 'logs' %}&amp;continue_to=logs#case-logs{% endif %}">{{ item.id }} · {{ item.inc }} · {{ item.recorded_at }}</a>
+      {% endfor %}
+    {% endif %}
+    <form method="post" action="/incidents/save" class="incident-save">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="draft" value="{{ pending_draft.draft }}">
+      <input type="hidden" name="signature" value="{{ pending_draft.signature }}">
+      <label>Номер INC <em>необязательно</em>
+        <input name="inc" value="{{ inc }}" placeholder="INC…" maxlength="24">
+      </label>
+      {% if candidates %}<input type="hidden" name="separate" value="1">{% endif %}
+      <button type="submit">{% if candidates %}Создать отдельный инцидент{% else %}Сохранить инцидент{% endif %}</button>
+      <div class="draft-actions">
+        {% for action, label, button_label in [
+          ('logs', 'Добавить лог', 'Сохранить и добавить лог'),
+          ('calls', 'Добавить историю звонков', 'Сохранить и добавить звонки')
+        ] %}
+          <details class="draft-action" {% if continue_to == action %}open{% endif %}>
+            <summary>{{ label }}</summary>
+            <p>Сначала сохраните инцидент. После сохранения откроется форма добавления.</p>
+            <div class="form-actions">
+              <button type="submit" name="continue_to" value="{{ action }}">
+                {% if candidates %}Создать отдельный и продолжить{% else %}{{ button_label }}{% endif %}
+              </button>
+              <button type="button" class="secondary-button" data-cancel-draft-action>Отмена</button>
+            </div>
+          </details>
+        {% endfor %}
+      </div>
+    </form>
+  </section>
+{% endif %}

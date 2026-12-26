@@ -9,10 +9,13 @@ from openpyxl import Workbook, load_workbook
 from core import config
 from core.lost_calls_table import (
     OUTPUT_HEADERS,
+    SourceRow,
     TableFormatError,
+    build_links,
     default_output_path,
     process_table,
 )
+from core.utils import hash_phone
 
 
 def configure_dashboard(monkeypatch, tmp_path):
@@ -26,6 +29,7 @@ base_url = "https://opensearch.test/discover"
 
 [opensearch.index_patterns]
 sip_stack = "sip-stack-view"
+calls = "calls-view"
 
 [grafana.recording]
 loki_datasource_uid = "loki-test"
@@ -105,7 +109,7 @@ def test_process_xlsx_cleans_columns_and_builds_utc_links(
     )
 
     assert result.row_count == 3
-    assert result.link_count == 6
+    assert result.link_count == 8
     assert result.dropped_count == 0
     assert result.warnings == (
         "Строка 5: не заполнено или некорректно: старт звонка",
@@ -115,7 +119,9 @@ def test_process_xlsx_cleans_columns_and_builds_utc_links(
     workbook = load_workbook(output)
     sheet = workbook.active
     assert tuple(cell.value for cell in sheet[1]) == OUTPUT_HEADERS
-    assert sheet.max_column == 8
+    assert sheet.max_column == 9
+    assert sheet["I1"].value == "Ссылка: Calls hash"
+    assert sum(cell.hyperlink is not None for cell in sheet[2]) == 4
     assert sheet.freeze_panes == "A2"
     assert sheet.sheet_view.showGridLines is False
     assert sheet["A2"].value == "79990000001"
@@ -124,9 +130,11 @@ def test_process_xlsx_cleans_columns_and_builds_utc_links(
     assert sheet["F2"].value == "Открыть"
     assert sheet["G2"].value == "Открыть"
     assert sheet["H2"].value == "Открыть"
+    assert sheet["I2"].value == "Открыть"
     assert sheet["F4"].hyperlink is None
     assert sheet["G4"].hyperlink is None
     assert sheet["H4"].hyperlink is None
+    assert sheet["I4"].hyperlink is None
 
     outgoing = link_params(sheet["F2"])
     assert outgoing["timezone"] == ["UTC"]
@@ -145,11 +153,26 @@ def test_process_xlsx_cleans_columns_and_builds_utc_links(
     incoming_sip_link = unquote(sheet["G3"].hyperlink.target)
     incoming_mgw_link = sheet["H3"].hyperlink.target
     assert "sip-stack-view" in incoming_sip_link
-    assert "*9990000003" in incoming_sip_link
+    assert "*9990000003* AND *9990000004*" in incoming_sip_link
     assert (
         "time:(from:'2026-08-01T14:28:00.000',to:'2026-08-01T16:00:00.000')"
         in incoming_sip_link
     )
+
+    incoming_calls_link = unquote(sheet["I3"].hyperlink.target)
+    assert incoming_calls_link.startswith("https://opensearch.test/discover#")
+    assert "indexPattern:calls-view" in incoming_calls_link
+    assert (
+        "columns:!(request.offset_timestamp,response.total,response.calls,"
+        "request.offset,event_type,event_unchanged)"
+    ) in incoming_calls_link
+    assert "isDirty:!t" in incoming_calls_link
+    assert "time:(from:'now-1M',to:'now')" in incoming_calls_link
+    expected_calls_query = (
+        f'query:\'"{hash_phone("79990000003")}"'
+        f' OR "{hash_phone("79990000004")}"\''
+    )
+    assert expected_calls_query in incoming_calls_link
 
     mgw_params = parse_qs(urlsplit(incoming_mgw_link).query)
     mgw_pane = json.loads(mgw_params["panes"][0])["A"]
@@ -180,13 +203,14 @@ def test_csv_input_and_default_output_path(monkeypatch, tmp_path):
 
     assert result.output_path == default_output_path(source)
     assert result.row_count == 1
-    assert result.link_count == 3
+    assert result.link_count == 4
     assert result.dropped_count == 0
     workbook = load_workbook(result.output_path)
-    assert workbook.active.max_column == 8
+    assert workbook.active.max_column == 9
     assert workbook.active["F2"].hyperlink is not None
     assert workbook.active["G2"].hyperlink is not None
     assert workbook.active["H2"].hyperlink is not None
+    assert workbook.active["I2"].hyperlink is not None
     workbook.close()
 
 
@@ -205,7 +229,7 @@ def test_unknown_direction_is_kept_as_metadata(monkeypatch, tmp_path):
         now=datetime(2026, 8, 2, 12, tzinfo=timezone.utc),
     )
 
-    assert result.link_count == 3
+    assert result.link_count == 4
     assert result.dropped_count == 0
     assert result.warnings == ()
 
@@ -252,7 +276,7 @@ def test_calls_older_than_five_days_are_removed(monkeypatch, tmp_path):
 
     assert result.row_count == 3
     assert result.dropped_count == 1
-    assert result.link_count == 6
+    assert result.link_count == 8
     assert result.warnings == (
         "Строка 5: не заполнено или некорректно: старт звонка",
     )
@@ -284,3 +308,78 @@ def test_source_file_cannot_be_overwritten(tmp_path):
 
     with pytest.raises(TableFormatError, match="не должен перезаписывать"):
         process_table(source, source)
+
+
+def test_batch_sip_stack_link_searches_both_phones(monkeypatch, tmp_path):
+    configure_dashboard(monkeypatch, tmp_path)
+
+    links_by_service, warnings = build_links(
+        SourceRow(2, "79991234567", "79211234567", "2026-08-01 10:00", 30, "out")
+    )
+
+    assert warnings == ()
+    sip_link = unquote(links_by_service["sip_stack"])
+    assert "*9991234567* AND *9211234567*" in sip_link
+    assert "sip-stack-view" in sip_link
+
+
+def test_batch_row_with_broken_other_phone_keeps_no_links(monkeypatch, tmp_path):
+    configure_dashboard(monkeypatch, tmp_path)
+
+    links_by_service, warnings = build_links(
+        SourceRow(2, "79991234567", "не номер", "2026-08-01 10:00", 30, "out")
+    )
+
+    assert links_by_service == {}
+    assert warnings == (
+        "не заполнено или некорректно: номер другой стороны",
+    )
+
+
+def test_calls_hash_link_requires_configured_index(monkeypatch, tmp_path):
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        """[services.zapis]
+url = "https://grafana.test/d/calls?orgId=42&var-env=test"
+
+[opensearch]
+base_url = "https://opensearch.test/discover"
+
+[opensearch.index_patterns]
+sip_stack = "sip-stack-view"
+
+[grafana.recording]
+loki_datasource_uid = "loki-test"
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(config, "CONFIG_PATH", config_path)
+    source = tmp_path / "calls.csv"
+    source.write_text(
+        "Номер пользователя,Номер другой стороны,Старт звонка,"
+        "Продолжительность звонка,Направление звонка\n"
+        "79991234567,79211234567,2026-08-01 10:00,30,out\n",
+        encoding="utf-8",
+    )
+
+    result = process_table(
+        source,
+        now=datetime(2026, 8, 2, 12, tzinfo=timezone.utc),
+    )
+
+    assert result.link_count == 3
+    assert result.warnings == (
+        "Строка 2: не удалось создать ссылку Calls hash: "
+        "OpenSearch indexPattern is not configured for service: calls. "
+        "Copy a Discover URL with the required data view into the service URL.",
+    )
+
+    workbook = load_workbook(result.output_path)
+    sheet = workbook.active
+    assert sheet["I1"].value == "Ссылка: Calls hash"
+    assert not sheet["I2"].value
+    assert sheet["I2"].hyperlink is None
+    assert sheet["F2"].hyperlink is not None
+    assert sheet["G2"].hyperlink is not None
+    assert sheet["H2"].hyperlink is not None
+    workbook.close()

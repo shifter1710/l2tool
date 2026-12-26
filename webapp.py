@@ -1,26 +1,45 @@
 #!/usr/bin/env python3
 
 import argparse
+import base64
+import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
+import sqlite3
 import tempfile
 import threading
 import webbrowser
 from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from core import call_history, reference_codes, runbook
+from core import (
+    call_history,
+    case_call_history,
+    case_hints,
+    case_log_routes,
+    case_logs,
+    case_material_routes,
+    case_materials,
+    case_rtp,
+    incident_store,
+    reference_codes,
+    runbook,
+)
+from core.case_calls_routes import register_case_calls
 from core.case_summary import (
     case_summary_fields,
     event_value,
@@ -74,12 +93,15 @@ from core.runner import (
     run_ticket,
 )
 from core.source_backups import list_backups, restore_backup
+from core.url_guard import find_url_secrets, validate_external_url
 from core.utils import normalize_uuid
 from services.registry import SERVICES
 
 LOGGER = logging.getLogger(__name__)
 
 ROOT_DIR = Path(__file__).resolve().parent
+INCIDENT_DB = ROOT_DIR / ".l2tool-history" / "incidents.sqlite3"
+_SIGNING_KEY = secrets.token_bytes(32)
 LOCAL_HOSTS = ["127.0.0.1", "localhost"]
 MAX_TICKET_LENGTH = 200_000
 MAX_UPLOAD_SIZE = 25 * 1024 * 1024
@@ -531,9 +553,254 @@ def render_settings(request, *, status_code=200, overrides=None, **values):
     )
 
 
+def _safe_links(services):
+    """Read both legacy {url, window} records and current link strings."""
+    clean = []
+    for service in services:
+        links = []
+        labels = []
+        for i, item in enumerate(service.get("links", [])):
+            url = item.get("url") if isinstance(item, dict) else item
+            try:
+                if not isinstance(url, str) or not validate_external_url(url):
+                    continue
+                if find_url_secrets(url):
+                    continue
+            except ValueError:
+                continue
+            links.append(url)
+            names = service.get("link_labels") or []
+            labels.append(names[i] if i < len(names) else "")
+        if links:
+            clean.append({**service, "links": links, "link_labels": labels})
+    return clean
+
+
+_CASE_SECTIONS = {"calls": "case-call-history", "logs": "case-logs"}
+
+
+def _case_destination(case_id, continue_to):
+    base = "/?case=" + case_id
+    if continue_to not in _CASE_SECTIONS:
+        return base
+    return f"{base}&continue_to={continue_to}#{_CASE_SECTIONS[continue_to]}"
+
+
+def _window_display(context):
+    tz_name = context.get("tz") or "UTC"
+    try:
+        tz = ZoneInfo(tz_name)
+    except (TypeError, ValueError, ZoneInfoNotFoundError):
+        tz_name, tz = "UTC", ZoneInfo("UTC")
+    return [
+        (start.astimezone(tz).strftime("%d.%m.%Y %H:%M:%S"),
+         end.astimezone(tz).strftime("%d.%m.%Y %H:%M:%S"))
+        for start, end in case_call_history._windows(context.get("event_bounds"))
+    ], tz_name
+
+
+def _snapshot(values, parsed):
+    form = values["form"]
+    view = values["result"]
+    result = {
+        "form": form,
+        "product": form["product"],
+        "context": {
+            "product": form["product"],
+            "window": int(form["window"]),
+            "msisdn": parsed.get("msisdn") or "",
+            "event_bounds": case_call_history.event_bounds(parsed),
+            "tz": parsed.get("tz"),
+        },
+        "title": view["title"],
+        "facts": view["case_summary_text"],
+        "status": view["status_title"],
+        "services": _safe_links(view["services"]),
+        "fields": view["fields"],
+        "warnings": view["warnings"],
+        "status_code": view["status"],
+        "secondary_form": values.get("secondary_form"),
+        "has_uuid_level": values["has_uuid_level"],
+    }
+    secondary = values.get("secondary_result")
+    if secondary:
+        result["secondary_result"] = {**secondary, "services": _safe_links(secondary["services"])}
+    return result
+
+
+def _snapshot_values(snapshot):
+    form = snapshot["form"]
+    secondary = snapshot.get("secondary_result")
+    windows, timezone_name = _window_display(snapshot.get("context") or {})
+    return {
+        "form": form,
+        "diagnosis_windows": windows,
+        "diagnosis_timezone": timezone_name,
+        "result": {
+            "title": snapshot["title"],
+            "case_summary_text": snapshot["facts"],
+            "status_title": snapshot["status"],
+            "status": snapshot["status_code"],
+            "services": _safe_links(snapshot["services"]),
+            "fields": snapshot["fields"],
+            "warnings": snapshot["warnings"],
+        },
+        "effective_ticket_text": build_corrected_text(form["ticket_text"], form["corrections"]),
+        "has_uuid_level": snapshot["has_uuid_level"],
+        "secondary_form": snapshot.get("secondary_form"),
+        "secondary_result": (
+            {**secondary, "services": _safe_links(secondary["services"])} if secondary else None
+        ),
+    }
+
+
+def _draft_signature(payload):
+    return hmac.digest(_SIGNING_KEY, payload.encode(), "sha256").hex()
+
+
+def _draft_fields(snapshot):
+    # Stateless until explicit save, even when the user has several tabs open.
+    data = {"request_id": secrets.token_hex(16), "snapshot": snapshot}
+    payload = base64.urlsafe_b64encode(json.dumps(data, ensure_ascii=False).encode()).decode()
+    return {"draft": payload, "signature": _draft_signature(payload)}
+
+
+def _write_incident(
+    request, snapshot, *, request_id, key="", inc="", separate=False, draft=None, continue_to=""
+):
+    candidates = []
+    try:
+        saved = incident_store.save(
+            INCIDENT_DB, request_id=request_id, case_id=key, inc=inc,
+            separate=separate, snapshot=snapshot,
+        )
+        return RedirectResponse(_case_destination(saved, continue_to), status_code=303)
+    except incident_store.DuplicateIncident as exc:
+        candidates = exc.cases
+        message = "Этот INC уже встречался. Откройте сохранённый инцидент или создайте отдельный."
+        status = 409
+    except ValueError as exc:
+        message, status = str(exc), 400
+    except (OSError, sqlite3.Error):
+        message, status = "Ошибка записи. Проверьте доступ к истории и повторите.", 503
+    return render_index(
+        request, **_snapshot_values(snapshot), error=message, status_code=status,
+        incident_key=key, operation_id=request_id, pending_draft=draft, inc=inc,
+        candidates=candidates, continue_to=continue_to,
+    )
+
+
+@app.post("/incidents/save")
+async def save_incident(request: Request):
+    data = await request.form()
+    validate_csrf(data)
+    draft = form_text(data, "draft")
+    signature = form_text(data, "signature")
+    if not draft or not secrets.compare_digest(
+        _draft_signature(draft).encode(), signature.encode()
+    ):
+        raise HTTPException(status_code=400, detail="Разберите заявку ещё раз.")
+    packet = json.loads(base64.urlsafe_b64decode(draft))
+    continue_to = form_text(data, "continue_to")
+    return await run_in_threadpool(
+        _write_incident, request, packet["snapshot"], request_id=packet["request_id"],
+        inc=form_text(data, "inc"), separate=form_text(data, "separate") == "1",
+        draft={"draft": draft, "signature": signature},
+        continue_to=continue_to if continue_to in _CASE_SECTIONS else "",
+    )
+
+
+async def _show_diagnosis(request, data, parsed, **values):
+    snapshot = _snapshot(values, parsed)
+    key = form_text(data, "incident_key")
+    if key:
+        return await run_in_threadpool(
+            _write_incident, request, snapshot, request_id=form_text(data, "operation_id"), key=key
+        )
+    numbers = set(re.findall(r"\bINC[0-9]{1,20}\b", values["form"]["ticket_text"].upper()))
+    windows, timezone_name = _window_display(snapshot["context"])
+    return render_index(
+        request, pending_draft=_draft_fields(snapshot),
+        diagnosis_windows=windows, diagnosis_timezone=timezone_name,
+        inc=numbers.pop() if len(numbers) == 1 else "", **values,
+    )
+
+
+@app.get("/incidents")
+def incident_archive(request: Request, q: str = "", inc: str = ""):
+    query = (inc or q).strip()
+    try:
+        items = incident_store.search(INCIDENT_DB, query, archive=True, products=product_options())
+    except (OSError, sqlite3.Error, ValueError):
+        return render_index(request, error="Не удалось открыть историю.", status_code=503)
+    if inc:
+        matches = [item for item in items if query.upper() in (item["id"], item["inc"])]
+        if len(matches) == 1:
+            return RedirectResponse("/?case=" + matches[0]["id"], status_code=303)
+    return templates.TemplateResponse(
+        request=request, name="incidents.html",
+        context=page_context(request, items=items, query=query)
+    )
+
+
 @app.get("/")
-async def index(request: Request):
-    return render_index(request)
+def index(request: Request, case: str = "", continue_to: str = ""):
+    if case:
+        return render_case(
+            request, case, continue_to=continue_to if continue_to in _CASE_SECTIONS else ""
+        )
+    try:
+        recent = incident_store.search(INCIDENT_DB)[:5]
+    except (OSError, sqlite3.Error, ValueError):
+        return render_index(request, recent_cases=[], recent_cases_unavailable=True)
+    return render_index(request, recent_cases=recent)
+
+
+def render_case(request, incident, *, status_code=200, **values):
+    try:
+        if isinstance(incident, str):
+            incident = incident_store.details(INCIDENT_DB, incident)
+        if incident is None:
+            return render_index(request, error="Инцидент не найден.", status_code=404)
+        call_context = case_call_history.context(incident["runs"], product_options())
+        call_imports = case_call_history.list_imports(INCIDENT_DB, incident["id"], call_context)
+        material_call_uuids = case_materials.call_uuid_candidates(INCIDENT_DB, incident["id"])
+        case_logs_context = case_logs.workspace(INCIDENT_DB, incident["id"])
+    except (OSError, sqlite3.Error, ValueError):
+        return render_index(request, error="Не удалось прочитать инцидент.", status_code=503)
+    selected = values.get("call_selected")
+    log_input = values.get("log_input") or {}
+    active_call_ref = (
+        f"{selected['import_id']}:{selected['call_index']}"
+        if selected else log_input.get("view_ref", "")
+    )
+    active_call = next(
+        (call for call in case_logs_context["calls"] if call["ref"] == active_call_ref), None
+    )
+    runs = incident["runs"]
+    latest = next((run for run in reversed(runs) if run.get("form")), None)
+    case_windows, case_timezone = _window_display({
+        "event_bounds": [(a.isoformat(), b.isoformat()) for a, b in call_context.periods],
+        "tz": ((latest or {}).get("context") or {}).get("tz"),
+    })
+    for check in incident["checks"]:
+        check["source_link"] = case_materials.safe_link(check.get("source_link", ""))
+    for run in runs:
+        run["services"] = _safe_links(run.get("services", []))
+        if run.get("secondary_result"):
+            secondary = run["secondary_result"]
+            secondary["services"] = _safe_links(secondary["services"])
+    return render_index(
+        request, incident=incident, incident_key=incident["id"], operation_id=secrets.token_hex(16),
+        status_code=status_code, call_context=call_context, call_imports=call_imports,
+        case_windows=case_windows, case_timezone=case_timezone,
+        material_call_uuids=material_call_uuids,
+        active_call_ref=active_call["ref"] if active_call else "", active_call=active_call,
+        hints_configured=case_hints.settings() is not None,
+        case_logs_context=case_logs_context, rtp_configured=case_rtp.analyzer_root() is not None,
+        **(_snapshot_values(latest) if latest else {}),
+        **values,
+    )
 
 
 @app.get("/settings")
@@ -1217,12 +1484,14 @@ async def analyze(request: Request):
             request,
             form=form,
             error=str(error),
+            incident_key=form_text(form_data, "incident_key"),
+            operation_id=form_text(form_data, "operation_id"),
             status_code=400,
             partial=partial,
         )
 
-    return render_index(
-        request,
+    return await _show_diagnosis(
+        request, form_data, result.ctx,
         form=form,
         result=result_view(result, "Первичная диагностика", product=product),
         effective_ticket_text=effective_text,
@@ -1245,11 +1514,15 @@ async def secondary(request: Request):
     form = {
         "product": product,
         "window": form_text(form_data, "window", "60"),
-        "ticket_text": effective_text,
-        "corrections": {},
+        "ticket_text": form_text(form_data, "original_ticket") or effective_text,
+        "corrections": {
+            name: form_text(form_data, f"override_{name}") for name, _ in CORRECTION_FIELDS
+        },
         "dynamic_product": False,
     }
 
+    if form_text(form_data, "original_ticket"):
+        effective_text = build_corrected_text(form["ticket_text"], form["corrections"])
     primary_result = None
     try:
         if not effective_text or len(effective_text) > MAX_TICKET_LENGTH:
@@ -1302,12 +1575,14 @@ async def secondary(request: Request):
             effective_ticket_text=effective_text,
             secondary_form={"call_uuid": call_uuid, "mode": mode},
             has_uuid_level=has_uuid_sources(product) or product == "recording",
+            incident_key=form_text(form_data, "incident_key"),
+            operation_id=form_text(form_data, "operation_id"),
             status_code=400,
             partial=partial,
         )
 
-    return render_index(
-        request,
+    return await _show_diagnosis(
+        request, form_data, primary_result.ctx,
         form=form,
         result=result_view(primary_result, "Первичная диагностика", product=product),
         secondary_result=result_view(
@@ -1513,6 +1788,17 @@ def main():
 
     uvicorn.run(app, host="127.0.0.1", port=args.port, access_log=False)
 
+
+register_case_calls(
+    app, db_path=lambda: INCIDENT_DB, render_case=render_case, validate_csrf=validate_csrf,
+    history_open_arg=history_open_arg, products=product_options, sign_preview=_draft_signature,
+)
+app.include_router(case_material_routes.make_router(
+    get_db=lambda: INCIDENT_DB, validate_csrf=validate_csrf, render_case=render_case,
+))
+app.include_router(case_log_routes.make_router(
+    get_db=lambda: INCIDENT_DB, validate_csrf=validate_csrf, render_case=render_case,
+))
 
 if __name__ == "__main__":
     main()

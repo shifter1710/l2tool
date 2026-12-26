@@ -234,6 +234,20 @@
     }
   }
 
+  let dirtyIncident = false;
+  document.addEventListener("input", (event) => {
+    const form = event.target.form;
+    if (form?.elements.incident_key || form?.matches('form[action="/incidents/save"]')) {
+      dirtyIncident = true;
+    }
+  });
+  window.addEventListener("beforeunload", (event) => {
+    if (dirtyIncident) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+  });
+
   let draftHint = null;
   let draftTimer = 0;
 
@@ -297,7 +311,7 @@
     const ticketField = document.querySelector(
       '.ticket-form textarea[name="ticket_text"]',
     );
-    if (ticketField) {
+    if (ticketField && !ticketField.form.elements.incident_key) {
       offerDraftRestore(ticketField);
       ticketField.addEventListener("input", () => {
         removeDraftHint();
@@ -327,6 +341,13 @@
   });
 
   document.addEventListener("click", async (event) => {
+    const cancelDraft = event.target.closest("[data-cancel-draft-action]");
+    if (cancelDraft) {
+      const action = cancelDraft.closest("details");
+      action.open = false;
+      action.querySelector("summary").focus();
+      return;
+    }
     const copyTargetButton = event.target.closest("[data-copy-target]");
     if (copyTargetButton) {
       const source = document.getElementById(copyTargetButton.dataset.copyTarget || "");
@@ -388,6 +409,10 @@
       const confirmMessage = form.dataset.confirm;
       if (confirmMessage !== undefined && !window.confirm(confirmMessage)) {
         event.preventDefault();
+        return;
+      }
+      if (form.elements.incident_key || form.classList.contains("incident-save")) {
+        dirtyIncident = false;
         return;
       }
       markPending(form);

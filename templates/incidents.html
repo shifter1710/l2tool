@@ -1,0 +1,41 @@
+{% extends "_base.html" %}
+{% block title %}Архив инцидентов — l2tool{% endblock %}
+{% block skip_target %}#archive{% endblock %}
+{% block skip_label %}К архиву{% endblock %}
+{% block content %}
+  <section id="archive" class="archive-workspace">
+    <div class="archive-heading">
+      <h1>Архив инцидентов</h1>
+      <a href="/">Новая заявка <span aria-hidden="true">→</span></a>
+    </div>
+    <div class="panel archive-panel">
+      <form class="incident-save archive-search" method="get" action="/incidents">
+        <label>Поиск по INC, ID, номеру клиента или теме<input type="search" name="q" value="{{ query }}"></label>
+        <button type="submit">Найти</button>
+        {% if query %}<a href="/incidents">Сбросить</a>{% endif %}
+      </form>
+      {% if items %}
+        <ul class="archive-list">
+          {% for item in items %}
+            <li><a href="/?case={{ item.id|urlencode }}">
+              <span>
+                <strong>{{ item.title or 'Инцидент' }}</strong>
+                <small>{{ item.inc ~ ' · ' if item.inc and item.inc != item.id else '' }}{{ item.id }}</small>
+              </span>
+              <span>
+                {% for product in products if item.product|default('') == product.key %}<strong>{{ product.title }}</strong>{% endfor %}
+                {% if item.client %}<small>{{ item.client }}</small>{% endif %}
+              </span>
+              <span class="archive-date">{{ item.recorded_at[:10] }}</span>
+              <span class="archive-arrow" aria-hidden="true">→</span>
+            </a></li>
+          {% endfor %}
+        </ul>
+      {% elif query %}
+        <p>По запросу ничего не найдено.</p>
+      {% else %}
+        <p>Сохранённых инцидентов пока нет.</p>
+      {% endif %}
+    </div>
+  </section>
+{% endblock %}

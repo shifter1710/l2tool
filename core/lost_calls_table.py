@@ -8,11 +8,14 @@ from zoneinfo import ZoneInfo
 
 from core.config import (
     grafana_recording_loki_datasource_uid,
+    service_index_pattern,
     service_url,
 )
 from core.time_windows import fmt_utc
+from core.utils import hash_phone
 from modules import find_call_in_logs, sip_stack_opensearch
 from services.loki_explore import build_explore_url_from_dashboard
+from services.opensearch import build_discover_url, extract_index_pattern
 
 OUTPUT_HEADERS = (
     "Номер пользователя",
@@ -23,13 +26,26 @@ OUTPUT_HEADERS = (
     "Ссылка: Zapis",
     "Ссылка: SIP stack prod",
     "Ссылка: MGW",
+    "Ссылка: Calls hash",
 )
 
 LINK_SERVICES = (
     ("zapis", "Zapis"),
     ("sip_stack", "SIP stack prod"),
     ("mgw", "MGW"),
+    ("calls", "Calls hash"),
 )
+
+CALLS_HASH_COLUMNS = (
+    "request.offset_timestamp",
+    "response.total",
+    "response.calls",
+    "request.offset",
+    "event_type",
+    "event_unchanged",
+)
+CALLS_HASH_TIME_FROM = "now-1M"
+CALLS_HASH_TIME_TO = "now"
 
 MAX_CALL_AGE = timedelta(days=5)
 LINK_WINDOW_BEFORE = timedelta(minutes=2)
@@ -336,6 +352,11 @@ def build_sip_stack_links(ctx, event_time):
         ctx,
         format_opensearch_msk(time_from),
         format_opensearch_msk(time_to),
+        # В отличие от обычной диагностики, batch ищет в SIP stack оба номера.
+        query=sip_stack_opensearch.both_phones_query(
+            ctx.get("phone_a"),
+            ctx.get("phone_b"),
+        ),
     )
     return [link] if link else []
 
@@ -363,6 +384,48 @@ def build_mgw_links(ctx, event_time):
             time_to=fmt_utc(time_to),
         )
     ]
+
+
+def calls_hash_query(phone_a, phone_b):
+    """Хеши обоих номеров через OR; один номер — одиночный хеш в кавычках."""
+    hashes = list(
+        dict.fromkeys(hash_phone(phone) for phone in (phone_a, phone_b) if phone)
+    )
+    return " OR ".join(f'"{phone_hash}"' for phone_hash in hashes)
+
+
+def _calls_hash_fallback_service():
+    """Base URL ссылки Calls hash может браться от сервиса bff.
+
+    Фолбэк допустим, только если он не подтянет за собой паттерн индекса bff
+    (resolve_target применяет запасной сервис и к indexPattern, а паттерн
+    ссылки строго берётся из ключа calls). Иначе — без фолбэка.
+    """
+    try:
+        bff_url = service_url("bff")
+    except ValueError:
+        return None
+    if service_index_pattern("bff") or extract_index_pattern(bff_url or ""):
+        return None
+    return "bff"
+
+
+def build_calls_hash_links(ctx, event_time):
+    query = calls_hash_query(ctx.get("phone_a"), ctx.get("phone_b"))
+    if not query:
+        return []
+
+    link = build_discover_url(
+        "calls",
+        legacy_index_name="calls",
+        columns=CALLS_HASH_COLUMNS,
+        query=query,
+        time_from=CALLS_HASH_TIME_FROM,
+        time_to=CALLS_HASH_TIME_TO,
+        is_dirty=True,
+        fallback_service_name=_calls_hash_fallback_service(),
+    )
+    return [link]
 
 
 def build_links(row):
@@ -396,6 +459,7 @@ def build_links(row):
         "zapis": lambda: find_call_in_logs.build(ctx),
         "sip_stack": lambda: build_sip_stack_links(ctx, event_time),
         "mgw": lambda: build_mgw_links(ctx, event_time),
+        "calls": lambda: build_calls_hash_links(ctx, event_time),
     }
 
     links_by_service = {}
@@ -529,11 +593,23 @@ def write_clean_workbook(
         sheet.auto_filter.ref = f"A1:{last_column_letter}{last_row}"
 
     for column_letter, width in zip(
-        "ABCDEFGH",
-        (22, 22, 24, 28, 23, 18, 20, 18),
+        "ABCDEFGHI",
+        (22, 22, 24, 28, 23, 18, 20, 18, 18),
         strict=True,
     ):
         sheet.column_dimensions[column_letter].width = width
+
+    if warnings:
+        warning_sheet = workbook.create_sheet("Предупреждения")
+        warning_sheet.append(("Проблемы в строках исходной таблицы",))
+        warning_sheet["A1"].font = header_font
+        warning_sheet["A1"].fill = header_fill
+        warning_sheet.column_dimensions["A"].width = 120
+        warning_sheet.freeze_panes = "A2"
+        for warning in warnings:
+            warning_sheet.append((warning,))
+            warning_sheet.cell(warning_sheet.max_row, 1).alignment = Alignment(wrap_text=True)
+            warning_sheet.row_dimensions[warning_sheet.max_row].height = 32
 
     file_descriptor = os.open(
         output_path,

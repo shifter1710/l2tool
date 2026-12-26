@@ -1,13 +1,16 @@
 import asyncio
 import json
 import re
+from datetime import datetime, timezone
+from io import BytesIO
 from types import SimpleNamespace
 from urllib.parse import urlencode
 
 import httpx
+from openpyxl import load_workbook
 
 import webapp
-from core import dynamic_sources, runner
+from core import config, dynamic_sources, runner
 
 
 def opensearch_example(index_pattern="web-bff"):
@@ -716,21 +719,36 @@ def test_secondary_is_restricted_to_recording_product():
     assert "только для продукта" in response.text
 
 
-def test_batch_returns_generated_workbook(monkeypatch):
-    def fake_process_table(_input_path, output_path):
-        output_path.write_bytes(b"generated-workbook")
-
-    monkeypatch.setattr(webapp, "process_table", fake_process_table)
+def test_batch_returns_workbook_with_missing_calls_index_warning():
+    with config.CONFIG_PATH.open("a", encoding="utf-8") as file:
+        file.write('\n\n[opensearch]\nbase_url = "https://dashboards.example.local/discover"\n')
+    call_start = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
+    csv = (
+        "Номер пользователя,Номер другой стороны,Старт звонка,"
+        "Продолжительность звонка,Направление звонка\n"
+        f"79991234567,79211234567,{call_start},30,out\n"
+    )
     response = request(
         "POST",
         "/batch",
         data={"csrf_token": webapp.app.state.csrf_token},
-        files={"table_file": ("calls.csv", b"header\nvalue\n", "text/csv")},
+        files={"table_file": ("calls.csv", csv.encode(), "text/csv")},
     )
 
     assert response.status_code == 200
-    assert response.content == b"generated-workbook"
     assert response.headers["content-disposition"].endswith('filename="calls.cleaned.xlsx"')
+    workbook = load_workbook(BytesIO(response.content))
+    try:
+        assert workbook.active.max_column == 9
+        assert workbook.active["I2"].hyperlink is None
+        warnings = [cell.value for cell in workbook["Предупреждения"]["A"]]
+        assert any(
+            "Строка 2: не удалось создать ссылку Calls hash" in warning
+            and "indexPattern is not configured for service: calls" in warning
+            for warning in warnings
+        )
+    finally:
+        workbook.close()
 
 
 def test_batch_rejects_unsupported_extension():

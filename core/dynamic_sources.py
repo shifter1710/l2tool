@@ -982,20 +982,21 @@ def _resolved_phone_pairs(ctx):
     if client:
         without_client = [phone for phone in callers if phone != client]
         callers = without_client or callers
+
+    def pair(first, second):
+        return first, second if first != second else None
+
     if callers:
-        return [(caller, phone_b or client or caller) for caller in callers]
+        return [pair(caller, phone_b or client) for caller in callers]
 
     phone_a = _first_phone(ctx, "phone_a")
     if phone_a:
-        return [(phone_a, phone_b or client or phone_a)]
+        return [pair(phone_a, phone_b or client)]
     if not client and not phone_b:
         raise ValueError("В заявке не найден номер клиента или номера А/Б")
-    if not phone_b:
-        # приложенных номеров нет — второй слот не заполняем номером клиента
-        return [(client, None)]
-    if not client:
-        return [(phone_b, phone_b)]
-    return [(client, phone_b)]
+    if not client or not phone_b:
+        return [(client or phone_b, None)]
+    return [pair(client, phone_b)]
 
 
 FIELD_LABELS = (("msisdn", "клиент"), ("phone_a", "номер А"), ("phone_b", "номер Б"))

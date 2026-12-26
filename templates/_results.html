@@ -10,7 +10,9 @@
   {%- endif -%}
 {% endmacro %}
 
-{% macro service_grid(services, extra_class="") %}
+{% macro service_grid(services, extra_class="", case_id="", csrf="") %}
+  {% from "_case_materials.html" import quick_check %}
+  {% from "_case_logs.html" import quick_log %}
   <div class="service-list {{ extra_class }}">
     {% for service in services %}
       <article class="service-card">
@@ -26,6 +28,10 @@
                 <span data-copy-label aria-live="polite">Копировать</span>
               </button>
             </div>
+            {% if case_id %}
+              {{ quick_log(service.title, source_link=link) }}
+              {{ quick_check(case_id, csrf, service.title, link) }}
+            {% endif %}
             <details class="url-details">
               <summary>Показать URL</summary>
               <code>{{ link }}</code>
@@ -52,13 +58,13 @@
   <section class="results" id="result">
     <div class="section-heading">
       <div>
-        <p class="eyebrow">Результат</p>
+        {% if pending_draft %}<p class="eyebrow">Черновик</p>{% endif %}
         <h2>{{ result.title }}</h2>
       </div>
       <span class="status status-{{ result.status }}">{{ result.status_title }}</span>
     </div>
 
-    <div class="result-grid">
+    <div class="result-grid diagnosis-review">
       <section class="panel result-panel parsed-panel">
         <div class="panel-heading compact-heading">
           <h3>Распознанные данные</h3>
@@ -85,9 +91,48 @@
             {% for warning in result.warnings %}<p>{{ warning }}</p>{% endfor %}
           </div>
         {% endif %}
-      </section>
+        <div class="diagnosis-window">
+          <h4>Окно поиска</h4>
+          {% if diagnosis_windows %}
+            <p>{{ diagnosis_timezone }}</p>
+            <ul>{% for start, end in diagnosis_windows %}<li>{{ start }} — {{ end }}</li>{% endfor %}</ul>
+          {% else %}
+            <p>Уточните время события для привязки звонков к окну. Готовые диагностические ссылки доступны ниже.</p>
+          {% endif %}
+        </div>
+      <details class="diagnosis-corrections">
+        <summary>Уточнить параметры</summary>
+        <form method="post" action="/analyze#result" class="correction-form">
+          {% include "_incident_fields.html" %}
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <textarea name="ticket_text" class="hidden-control" aria-hidden="true">{{ form.ticket_text }}</textarea>
+          <div class="correction-grid">
+            <label><span>Продукт</span><select name="product">
+              {% for product in products %}
+                <option value="{{ product.key }}" {% if product.key == form.product %}selected{% endif %}{% if not product.enabled %} disabled{% endif %}>{{ product.title }}</option>
+              {% endfor %}
+            </select></label>
+            <label><span>Окно, минут</span><input name="window" type="number" min="0" max="1440" value="{{ form.window }}"></label>
+            <label><span>Номер клиента</span><input name="override_msisdn" value="{{ form.corrections.msisdn|default('') }}" placeholder="79991234567"></label>
+            <label><span>Номер А</span><input name="override_phone_a" value="{{ form.corrections.phone_a|default('') }}" placeholder="79991234567"></label>
+            <label><span>Номер Б</span><input name="override_phone_b" value="{{ form.corrections.phone_b|default('') }}" placeholder="79991234567"></label>
+            <label><span>Регион</span><input name="override_region" value="{{ form.corrections.region|default('') }}" placeholder="Красноярский край"></label>
+            <label><span>Дата и время вручную</span><input name="override_event_datetime" value="{{ form.corrections.event_datetime|default('') }}" placeholder="03.09.2026 14:30"></label>
+          </div>
 
-      <section class="panel result-panel links-panel">
+          <button type="submit" class="secondary-button">Пересобрать результат</button>
+        </form>
+      </details>
+
+      </section>
+      <section class="panel result-panel">
+        <h3>Исходная заявка</h3>
+        <pre class="diagnosis-source">{{ form.ticket_text }}</pre>
+      </section>
+    </div>
+    {% include "_save_incident.html" %}
+
+    <section class="panel result-panel links-panel">
         <div class="panel-heading compact-heading">
           <h3>Диагностические ссылки</h3>
           {% if result.services %}
@@ -97,12 +142,11 @@
           {% endif %}
         </div>
         {% if result.services %}
-          {{ service_grid(result.services) }}
+          {{ service_grid(result.services, case_id=incident_key|default(''), csrf=csrf_token) }}
         {% else %}
           <p class="empty-state">Ссылки пока не сформированы. Проверьте поля слева и внесите поправки ниже.</p>
         {% endif %}
-      </section>
-    </div>
+    </section>
 
     {% if reference_hints %}
       <section class="panel reference-panel">
@@ -130,37 +174,21 @@
       </div>
     {% endif %}
 
-    <div class="followup-grid {% if not has_uuid_level %}single-column{% endif %}">
-      <section class="panel followup-panel">
-        <p class="eyebrow">Поправить разбор</p>
-        <h3>Если что-то распознано неверно</h3>
-        <p>Заполните только те поля, которые нужно заменить. Исходный текст останется без изменений.</p>
-        <form method="post" action="/analyze#result" class="correction-form">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <input type="hidden" name="product" value="{{ form.product }}">
-          <input type="hidden" name="window" value="{{ form.window }}">
-          <textarea name="ticket_text" class="hidden-control" aria-hidden="true">{{ form.ticket_text }}</textarea>
-          <div class="correction-grid">
-            <label><span>Номер клиента</span><input name="override_msisdn" value="{{ form.corrections.msisdn|default('') }}" placeholder="79991234567"></label>
-            <label><span>Номер А</span><input name="override_phone_a" value="{{ form.corrections.phone_a|default('') }}" placeholder="79991234567"></label>
-            <label><span>Номер Б</span><input name="override_phone_b" value="{{ form.corrections.phone_b|default('') }}" placeholder="79991234567"></label>
-            <label><span>Регион</span><input name="override_region" value="{{ form.corrections.region|default('') }}" placeholder="Красноярский край"></label>
-            <label><span>Дата и время вручную</span><input name="override_event_datetime" value="{{ form.corrections.event_datetime|default('') }}" placeholder="03.09.2026 14:30"></label>
-          </div>
-          <p class="field-hint">Календарь уточнения времени — в основной форме выше.</p>
-          <button type="submit" class="secondary-button">Пересобрать результат</button>
-        </form>
-      </section>
-
-      {% if has_uuid_level %}
+    {% if has_uuid_level %}
+    <div class="followup-grid single-column">
         <section class="panel followup-panel uuid-panel">
           <p class="eyebrow">Вторичная диагностика</p>
           <h3>UUID звонка уже найден?</h3>
           <p>Этот шаг запускается отдельно и не смешивается с первичной проверкой продукта «Запись».</p>
           <form method="post" action="/secondary#secondary-result" class="uuid-form">
+            {% include "_incident_fields.html" %}
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="hidden" name="product" value="{{ form.product }}">
             <input type="hidden" name="window" value="{{ form.window }}">
+            <textarea name="original_ticket" class="hidden-control" aria-hidden="true">{{ form.ticket_text }}</textarea>
+            {% for name, value in form.corrections.items() if value %}
+              <input type="hidden" name="override_{{ name }}" value="{{ value }}">
+            {% endfor %}
             <textarea name="effective_ticket_text" class="hidden-control" aria-hidden="true">{{ effective_ticket_text }}</textarea>
             <label><span>UUID звонка</span><input name="call_uuid" required value="{{ secondary_form.call_uuid|default('') if secondary_form else '' }}" placeholder="12345678-1234-5678-1234-567812345678"></label>
             {% if form.product == 'recording' and not form.dynamic_product %}
@@ -174,8 +202,8 @@
             <button type="submit">Запустить второй этап <span>→</span></button>
           </form>
         </section>
-      {% endif %}
     </div>
+    {% endif %}
   </section>
 {% endif %}
 
@@ -243,7 +271,7 @@
       </div>
     {% endif %}
     {% if secondary_result.services %}
-      {{ service_grid(secondary_result.services, "secondary-service-list") }}
+      {{ service_grid(secondary_result.services, "secondary-service-list", incident_key|default(''), csrf_token) }}
       <div class="print-links">
         <h3>Все ссылки второго этапа</h3>
         <ul>

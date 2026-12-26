@@ -9,6 +9,12 @@
     <link rel="icon" href="{{ url_for('static', path='/favicon.svg') }}" type="image/svg+xml">
     <script src="{{ url_for('static', path='/app.js') }}" defer></script>
     <link rel="stylesheet" href="{{ url_for('static', path='/styles.css') }}?v={{ asset_version }}">
+    {% if incident %}
+      <link rel="stylesheet" href="{{ url_for('static', path='/case-logs.css') }}?v={{ asset_version }}">
+      <script src="{{ url_for('static', path='/case-logs.js') }}?v={{ asset_version }}" defer></script>
+      <link rel="stylesheet" href="{{ url_for('static', path='/case-export.css') }}?v={{ asset_version }}">
+      <script src="{{ url_for('static', path='/case-export.js') }}?v={{ asset_version }}" defer></script>
+    {% endif %}
   </head>
   <body>
     <a class="skip-link" href="{% block skip_target %}#ticket-form{% endblock %}">{% block skip_label %}Перейти к форме{% endblock %}</a>
@@ -24,10 +30,11 @@
         {% block topbar_links %}
           {# Единая навигация на всех страницах; /runbook считается частью «Диагностики» #}
           {% set nav_path = request.url.path %}
-          {% set home_active = nav_path == '/' or nav_path.startswith('/runbook') %}
+          {% set home_active = nav_path in ('/', '/analyze', '/incidents/save') or nav_path.startswith('/runbook') %}
           {% set reference_active = nav_path.startswith('/reference') %}
           {% set settings_active = nav_path.startswith('/settings') %}
-          <a class="nav-link{% if home_active %} is-active{% endif %}" href="/"{% if home_active %} aria-current="page"{% endif %}>Диагностика</a>
+          <a class="nav-link{% if home_active %} is-active{% endif %}" href="/"{% if home_active %} aria-current="page"{% endif %}>Новая заявка</a>
+          <a class="nav-link{% if nav_path == '/incidents' %} is-active{% endif %}" href="/incidents"{% if nav_path == '/incidents' %} aria-current="page"{% endif %}>Архив</a>
           <a class="nav-link{% if reference_active %} is-active{% endif %}" href="/reference"{% if reference_active %} aria-current="page"{% endif %}>Справочник</a>
           <a class="nav-link{% if settings_active %} is-active{% endif %}" href="/settings"{% if settings_active %} aria-current="page"{% endif %}>Настройки</a>
         {% endblock %}
