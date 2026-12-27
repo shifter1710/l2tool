@@ -10,37 +10,73 @@
   {%- endif -%}
 {% endmacro %}
 
-{% macro service_grid(services, extra_class="", case_id="", csrf="") %}
+{% macro source_row(title, url, case_id="", csrf="", platform="", label="", import_id=none, call_index=none, window="") %}
   {% from "_case_materials.html" import quick_check %}
   {% from "_case_logs.html" import quick_log %}
+  <div class="link-row link-group source-row">
+    <a class="open-link" href="{{ url }}" target="_blank" rel="noreferrer noopener">
+      {{ service_icon(platform) }}{{ title }} <span aria-hidden="true">↗</span>
+    </a>
+    {% if label %}<span class="link-label">{{ label }}</span>{% endif %}
+    <button class="copy-link" type="button" data-copy-link="{{ url }}" aria-label="Копировать ссылку {{ title }} {{ label }}">
+      <span data-copy-label aria-live="polite">Копировать</span>
+    </button>
+    {% if case_id %}
+      {{ quick_log(title, import_id, call_index, url) }}
+      {{ quick_check(case_id, csrf, title, url, import_id, window) }}
+    {% endif %}
+    <details class="url-details">
+      <summary>URL</summary>
+      <code>{{ url }}</code>
+    </details>
+  </div>
+{% endmacro %}
+
+{% macro service_grid(services, extra_class="", case_id="", csrf="") %}
   <div class="service-list {{ extra_class }}">
     {% for service in services %}
       <article class="service-card">
-        <div class="service-title">{{ service_icon(service.platform) }}<strong>{{ service.title }}</strong></div>
         {% for link in service.links %}
-          <div class="link-group">
-            <div class="link-row">
-              <a class="open-link" href="{{ link }}" target="_blank" rel="noreferrer noopener">Открыть{% if service.links|length > 1 %} · {{ loop.index }}{% endif %}<span aria-hidden="true">↗</span></a>
-              {% if service.link_labels and service.link_labels[loop.index0] %}
-                <span class="link-label" title="Значение, подставленное в ссылку">{{ service.link_labels[loop.index0] }}</span>
-              {% endif %}
-              <button class="copy-link" type="button" data-copy-link="{{ link }}" aria-label="Копировать ссылку {{ service.title }}{% if service.links|length > 1 %}, вариант {{ loop.index }}{% endif %}">
-                <span data-copy-label aria-live="polite">Копировать</span>
-              </button>
-            </div>
-            {% if case_id %}
-              {{ quick_log(service.title, source_link=link) }}
-              {{ quick_check(case_id, csrf, service.title, link) }}
-            {% endif %}
-            <details class="url-details">
-              <summary>Показать URL</summary>
-              <code>{{ link }}</code>
-            </details>
-          </div>
+          {% set label = service.link_labels[loop.index0] if service.link_labels else "" %}
+          {{ source_row(service.title, link, case_id, csrf, service.platform,
+                        label or ("Вариант " ~ loop.index if service.links|length > 1 else "")) }}
         {% endfor %}
       </article>
     {% endfor %}
   </div>
+{% endmacro %}
+
+{% macro parsed_list(fields, facts="") %}
+  <dl class="parsed-list">
+    {% for field in fields %}
+      <div {% if field.unmatched %}class="client-unmatched"{% endif %}>
+        <dt>{{ field.label }}</dt>
+        <dd>
+          {% if field.label in ("Номер А", "Номер Б", "Номер клиента") %}
+            {% for entry in (field.value|string).split(", ") %}
+              {% set number, separator, hash = entry.partition(" · ") %}
+              <span class="parsed-number">{{ number }}
+                {% if hash %}
+                  <button type="button" class="copy-link" data-copy-value="{{ hash }}" aria-label="Скопировать хеш {{ number }}">
+                    <span data-copy-label aria-live="polite">{{ hash }}</span> ⧉
+                  </button>
+                {% endif %}
+              </span>
+            {% endfor %}
+          {% else %}<span>{{ field.value }}</span>{% endif %}
+          {% if field.is_client %}<span class="client-badge">Клиент</span>{% endif %}
+          {% if field.utc_offset %}<span class="timezone-badge">{{ field.utc_offset }}</span>{% endif %}
+        </dd>
+      </div>
+    {% endfor %}
+    {% for line in (facts or "").splitlines() %}
+      {% set label, sep, value = line.partition(": ") %}
+      {% if sep and label in ("Дата создания заявки", "UUID звонка", "Часовой пояс",
+                              "Окно поиска", "Продукт", "Общая проблема") %}
+        <div><dt>{{ label }}</dt><dd>{{ value }}</dd></div>
+      {% endif %}
+    {% endfor %}
+  </dl>
 {% endmacro %}
 
 {% macro error_alert(error) %}
@@ -60,6 +96,7 @@
       <div>
         {% if pending_draft %}<p class="eyebrow">Черновик</p>{% endif %}
         <h2>{{ result.title }}</h2>
+        {% if latest_run %}<small>{{ latest_run.recorded_at|run_time }}</small>{% endif %}
       </div>
       <span class="status status-{{ result.status }}">{{ result.status_title }}</span>
     </div>
@@ -73,18 +110,7 @@
           </button>
         </div>
         <pre id="case-summary-text" hidden>{{ result.case_summary_text }}</pre>
-        <dl class="parsed-list">
-          {% for field in result.fields %}
-            <div {% if field.unmatched %}class="client-unmatched"{% endif %}>
-              <dt>{{ field.label }}</dt>
-              <dd>
-                <span>{{ field.value }}</span>
-                {% if field.is_client %}<span class="client-badge">Клиент</span>{% endif %}
-                {% if field.utc_offset %}<span class="timezone-badge" title="Смещение региона относительно UTC">{{ field.utc_offset }}</span>{% endif %}
-              </dd>
-            </div>
-          {% endfor %}
-        </dl>
+        {% if result.fields %}{{ parsed_list(result.fields, result.case_summary_text) }}{% else %}<pre>{{ result.case_summary_text }}</pre>{% endif %}
 
         {% if result.warnings %}
           <div class="warning-list">
@@ -125,14 +151,18 @@
       </details>
 
       </section>
-      <section class="panel result-panel">
-        <h3>Исходная заявка</h3>
-        <pre class="diagnosis-source">{{ form.ticket_text }}</pre>
-      </section>
+      {% if incident %}
+        {% include "_ticket_form.html" %}
+      {% else %}
+        <section class="panel result-panel">
+          <h3>Исходная заявка</h3>
+          <pre class="diagnosis-source">{{ form.ticket_text }}</pre>
+        </section>
+      {% endif %}
     </div>
     {% include "_save_incident.html" %}
 
-    <section class="panel result-panel links-panel">
+    <section class="panel result-panel links-panel" id="case-sources">
         <div class="panel-heading compact-heading">
           <h3>Диагностические ссылки</h3>
           {% if result.services %}

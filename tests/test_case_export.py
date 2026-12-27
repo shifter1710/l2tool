@@ -232,3 +232,100 @@ def test_partial_rejects_bad_selection_and_unavailable_worker(incident, monkeypa
     monkeypatch.delenv("L2TOOL_SLP_ROOT", raising=False)
     response = client.get(url + query)
     assert response.status_code == 503 and "x-l2tool-privacy" not in response.headers
+
+
+def test_opensearch_csv_export(incident):
+    path, key, _, _ = incident
+    csv = (
+        "@timestamp,message,level\r\n"
+        '2026-09-08T06:12:07.010Z,"Поток получен, запись активна",WARN\r\n'
+        '2026-09-08T06:12:03Z,"Запрос принят\nкод ответа 202",INFO\r\n'
+    )
+    case_logs.add(
+        path,
+        key,
+        {"source": "OpenSearch"},
+        [
+            case_logs.from_upload("events.csv", csv.encode()),
+            case_logs.from_upload(
+                "calls.csv", b"@timestamp,phone_number\n2026-09-08T06:12:03Z,2025550147"
+            ),
+            case_logs.from_upload(
+                "login.csv", b"@timestamp,password\n2026-09-08T06:12:03Z,syntheticMarker"
+            ),
+        ],
+    )
+    response = LocalClient().get(f"/incidents/{key}/export")
+    assert response.status_code == 200 and response.headers["x-l2tool-privacy"] == "verified"
+    text = response.json()["text"]
+    assert "Поток получен, запись активна" in text and "код ответа 202" in text
+    assert "2025550147" not in text and "syntheticMarker" not in text
+    assert '"phone_number": "[PHONE_' in text
+    assert '"password": "[REDACTED]"' in text
+
+
+@pytest.mark.parametrize(
+    "header", ["@timestamp_extra,password", "@password,password", "@timestamp,password"]
+)
+def test_unsupported_header_or_malformed_password_csv_blocks_export(incident, header):
+    path, key, _, _ = incident
+    row = (
+        "syntheticMarker"
+        if header == "@timestamp,password"
+        else "2026-09-08T06:12:03Z,syntheticMarker"
+    )
+    case_logs.add(
+        path,
+        key,
+        {"source": "OpenSearch"},
+        [
+            case_logs.from_upload("invalid.csv", f"{header}\n{row}".encode()),
+        ],
+    )
+    response = LocalClient().get(f"/incidents/{key}/export")
+    assert response.status_code == 503
+    assert "syntheticMarker" not in response.text and "x-l2tool-privacy" not in response.headers
+
+
+def test_hash_opensearch_log_and_partial_export(incident):
+    path, key, _, _ = incident
+    value = "aabbccddeeff1234"
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "UPDATE diagnostic_runs SET payload=json_set(payload,'$.facts',?) WHERE case_id=?",
+            (f"Номер клиента: {PHONE} · {value}", key),
+        )
+    case_logs.add(path, key, {"source": "synthetic", "note": value.upper()}, [
+        case_logs.from_upload("one.csv", f"auth.msisdn,operation_id\n{value},test_fn".encode()),
+        case_logs.from_paste("earlier " + value),
+    ])
+    ids = {log["filename"]: log["id"] for log in case_logs.workspace(path, key)["logs"]}
+    client = LocalClient()
+    alias = client.get(f"/incidents/{key}/logs/{ids['one.csv']}/sanitized").json()[0]["auth.msisdn"]
+    assert alias.startswith("[USER_ID_")
+    url = f"/incidents/{key}/export"
+    for query in ("", f"?mode=partial&log={ids['one.csv']}"):
+        data = client.get(url + query).json()
+        assert value not in data["text"].lower()
+        assert data["text"].count(alias) >= 2
+        assert "test_fn" in data["text"]
+        if not query:
+            assert f"[PHONE_1] · {alias}" in data["text"]
+
+
+@pytest.mark.parametrize("kind", ["hash", "phone"])
+def test_worker_leak_blocks_every_output(incident, monkeypatch, kind):
+    path, key, _, log = incident
+    value = "abcdef1234567890"
+    case_logs.add(path, key, {"source": "synthetic"}, [
+        case_logs.from_paste(f"client {PHONE} · {value}"),
+    ])
+    leak = "f" + value.upper() + "a" if kind == "hash" else PHONE
+    monkeypatch.setattr("core.case_privacy._run_worker", lambda fields: (
+        leak if isinstance(fields, dict) else [leak] * len(fields)
+    ))
+    client = LocalClient()
+    for route in (f"logs/{log}/sanitized", "export", f"export?mode=partial&log={log}"):
+        response = client.get(f"/incidents/{key}/{route}")
+        assert response.status_code == 503
+        assert leak not in response.text and "x-l2tool-privacy" not in response.headers

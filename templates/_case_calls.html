@@ -30,14 +30,14 @@
 {% endmacro %}
 <section id="case-call-history" class="panel incident-panel">
   <h3>История звонков</h3>
-  <a class="case-all-link" href="/?case={{ incident.id|urlencode }}#case-logs"{% if not active_call_ref %} aria-current="true"{% endif %}>Весь кейс</a>
   {% if call_imports %}
+    <a class="case-all-link" href="/?case={{ incident.id|urlencode }}#case-logs"{% if not active_call_ref %} aria-current="true"{% endif %}>Весь кейс</a>
     <label class="case-call-search" data-case-call-tools hidden>Поиск по звонкам
       <input type="search" data-case-call-search placeholder="Номер, дата или время">
     </label>
     <p data-case-call-empty hidden role="status">Совпадений среди показанных звонков нет.</p>
   {% else %}
-    <p class="field-hint">Звонки ещё не добавлены. Общие материалы доступны в этом кейсе.</p>
+    <p class="field-hint">Звонки ещё не добавлены.</p>
   {% endif %}
   {% if calls_error %}<p role="alert">{{ calls_error }}</p>{% endif %}
   {% if calls_notice %}<p role="status">{{ calls_notice }}</p>{% endif %}
@@ -45,7 +45,7 @@
     <p>Перед импортом уточните данные кейса: {{ call_context.missing|join(', ') }}.</p>
     <a href="/?case={{ incident.id|urlencode }}#ticket-form" target="_blank" rel="noopener">Уточнить данные в новой вкладке</a>
   {% endif %}
-  <details {% if continue_to == 'calls' or calls_error or calls_input or not call_imports %}open{% endif %}>
+  <details {% if continue_to == 'calls' or calls_error or calls_input %}open{% endif %}>
     <summary>Добавить историю звонков</summary>
     <form id="case-calls-import" method="post" action="/incidents/call-history#case-call-history" enctype="multipart/form-data">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

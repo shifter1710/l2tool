@@ -1,5 +1,4 @@
-{% from "_case_materials.html" import quick_check %}
-{% from "_case_logs.html" import quick_log %}
+{% from "_results.html" import source_row %}
   {% if call_selected %}
     <section id="case-call-links" class="panel case-call-detail">
       <h4>{{ call_selected.title }}</h4>
@@ -24,9 +23,8 @@
       {% endif %}
       {% for warning in call_selected.warnings %}<p role="alert">{{ warning }}</p>{% endfor %}
       {% for link in call_selected.links %}
-        <p><a href="{{ link.url }}" target="_blank" rel="noopener noreferrer">{{ link.title }}</a></p>
-        {{ quick_log(link.title, call_selected.import_id, call_selected.call_index, link.url) }}
-        {{ quick_check(incident.id, csrf_token, link.title, link.url, call_selected.import_id, link.window) }}
+        {{ source_row(link.title, link.url, incident.id, csrf_token, import_id=call_selected.import_id,
+                      call_index=call_selected.call_index, window=link.window) }}
       {% else %}
         <p>Ссылки недоступны.</p>
       {% endfor %}

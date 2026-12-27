@@ -51,7 +51,6 @@
 .case-log-note:empty { display: none; }
 .case-log-errors { color: var(--danger-fg); }
 .case-log-item > summary span { margin-inline-start: var(--space-2); }
-.case-log-filter { max-width: 23rem; }
 .case-log-reader > [role="status"] { margin: 0; color: var(--text-muted); }
 .case-log-pages { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 
@@ -104,3 +103,119 @@
   border-radius: var(--radius-sm);
 }
 .case-log-suggestion [data-hint-result] p { white-space: pre-wrap; }
+
+#case-logs [hidden] { display: none; }
+#case-logs .case-log-form,
+#case-logs .case-log-form :is(textarea, label, input, select),
+#case-logs .case-log-filter :is(input, select),
+#case-logs .timeline-toolbar :is(input, select) {
+  max-width: none;
+  min-width: 0;
+  width: 100%;
+}
+#case-logs [data-log-add-panel] > summary {
+  color: var(--accent-subtle-fg);
+  cursor: pointer;
+  font-weight: 600;
+}
+.case-log-filter,
+.timeline-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: flex-end;
+  margin: var(--space-2) 0;
+}
+.timeline-toolbar:first-child { align-items: center; }
+:is(.case-log-filter, .timeline-toolbar) > label {
+  flex: 1 1 10rem;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  min-width: 0;
+}
+:is(.case-log-filter, .timeline-toolbar) > label:first-child { flex-grow: 2; }
+#case-logs :is(.case-log-filter, .timeline-toolbar) button { white-space: normal; }
+#case-logs [data-timeline-open] {
+  background: var(--accent-subtle-bg);
+  color: var(--accent-subtle-fg);
+  border-color: transparent;
+}
+#case-logs [data-timeline-open]:hover { border-color: currentColor; }
+.case-log-filter > p { flex-basis: 100%; }
+#case-logs .case-log-item {
+  border-top: 1px solid var(--border-soft);
+  padding-block: 0;
+}
+.case-log-item > summary {
+  padding: var(--space-3) var(--space-1);
+  cursor: pointer;
+}
+.case-log-item > summary span { color: var(--text-muted); font-size: var(--text-sm); }
+.case-log-item > summary:hover { background: var(--surface-hover); }
+#case-logs .case-log-item[open] { padding-bottom: var(--space-3); }
+.timeline-raw {
+  color: var(--warning-fg);
+  background: var(--warning-bg);
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--text-sm);
+  border-radius: var(--radius-sm);
+}
+[data-timeline-status], [data-timeline-clock] {
+  margin: var(--space-2) 0;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+[data-timeline-scroll] {
+  max-height: 60vh;
+  overflow: auto;
+  container-type: inline-size;
+}
+[data-timeline-scroll] table {
+  width: 100%;
+  border-spacing: 0;
+  table-layout: fixed;
+  font-size: var(--text-sm);
+  text-align: left;
+}
+[data-timeline-scroll] th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-muted);
+  text-align: left;
+}
+[data-timeline-scroll] :is(th, td) {
+  padding: 6px 8px;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--border-soft);
+}
+[data-timeline-scroll] th:first-child { width: min(25%, 15rem); }
+[data-timeline-scroll] th:nth-child(2) { width: 16%; }
+[data-timeline-scroll] th:nth-child(3) { width: 20%; }
+[data-timeline-events] tr:hover { background: var(--surface-muted); }
+[data-timeline-events] time { font-family: var(--font-mono); }
+[data-timeline-events] small { display: block; color: var(--text-muted); }
+[data-timeline-events] a { color: var(--accent-subtle-fg); }
+[data-timeline-events] summary { cursor: pointer; }
+[data-timeline-events] code {
+  display: block;
+  padding: var(--space-2);
+  margin-top: var(--space-1);
+  white-space: pre-wrap;
+  overflow: auto;
+  max-height: 14rem;
+  background: var(--surface-muted);
+}
+@container (max-width: 35rem) {
+  [data-timeline-scroll] table, [data-timeline-events] { display: block; }
+  [data-timeline-scroll] thead { position: absolute; clip-path: inset(50%); }
+  [data-timeline-events] tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-top: 1px solid var(--border-strong);
+  }
+  [data-timeline-events] td { padding: 4px; border: 0; }
+  [data-timeline-events] td:nth-child(n+3) { grid-column: 1 / -1; }
+  [data-timeline-events] td:nth-child(3)::before { content: "Операция · "; color: var(--text-muted); }
+}

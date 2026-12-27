@@ -383,10 +383,10 @@
       return;
     }
 
-    const button = event.target.closest("[data-copy-link]");
+    const button = event.target.closest("[data-copy-link], [data-copy-value]");
     if (!button) return;
     try {
-      await copyText(button.dataset.copyLink || "");
+      await copyText(button.dataset.copyValue || button.dataset.copyLink || "");
       flashCopyResult(button, true, "Скопировано");
     } catch (_error) {
       flashCopyResult(button, false);

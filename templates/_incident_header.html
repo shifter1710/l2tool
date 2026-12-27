@@ -1,13 +1,13 @@
-{% from "_results.html" import service_grid %}
-<section class="panel incident-panel">
+{% from "_results.html" import service_grid, parsed_list %}
+<section class="panel incident-panel case-overview">
   <div class="panel-heading">
-    <h2>Инцидент {{ incident.inc if incident and incident.inc else incident_key }}</h2>
-    <a href="/incidents">← Архив</a>
+    <h1>Инцидент {{ incident.inc if incident and incident.inc else incident_key }}</h1>
+    <span role="status" class="case-state{% if error %} case-state--error{% endif %}">
+      {% if error %}Изменения не сохранены. Повторите отправку формы.{% else %}Сохранено локально{% endif %}
+    </span>
+    {% if incident and incident.inc %}<a href="/?case={{ incident_key|urlencode }}">{{ incident_key }}</a>{% endif %}
+    <a class="case-back" href="/incidents">← Архив</a>
   </div>
-  <p role="status">
-    {% if error %}Изменения не сохранены. Повторите отправку формы.{% else %}Сохранено локально · после разбора изменения сохранятся здесь.{% endif %}
-    <a href="/?case={{ incident_key|urlencode }}">{{ incident_key }}</a>
-  </p>
   {% if incident %}
     <dl class="case-context-strip">
       {% for product in products if call_context.product == product.key %}
@@ -21,14 +21,18 @@
       {% endif %}
     </dl>
     <nav aria-label="Разделы инцидента">
-      <a href="#case-call-history">Звонки</a> ·
-      <a href="#case-logs">Логи</a> ·
+      <a href="#case-call-history">Звонки</a>
+      <a href="#case-logs">Логи</a>
+      <a href="#ticket-form">Заявка</a>
+      {% if result %}<a href="#result">Разбор</a>{% endif %}
+      {% if result and result.services %}<a href="#case-sources">Диагностические ссылки</a>{% endif %}
+      <a href="#case-export">Экспорт</a>
       <a href="#case-materials">Проверки и материалы</a>
     </nav>
-    {% for run in incident.runs|reverse %}
+    {% for run in incident.runs|reverse if not (result and run is sameas latest_run) %}
       <details class="incident-row" {% if loop.first and not result %}open{% endif %}>
-        <summary>{{ run.recorded_at }} · {{ run.title }}</summary>
-        <pre>{{ run.facts }}</pre>
+        <summary>{{ run.recorded_at|run_time }} · {{ run.title }}</summary>
+        {% if run.fields %}{{ parsed_list(run.fields, run.facts) }}{% else %}<pre>{{ run.facts }}</pre>{% endif %}
         {% if run.services %}{{ service_grid(run.services, case_id=incident.id, csrf=csrf_token) }}{% endif %}
         {% if run.secondary_result %}{{ service_grid(run.secondary_result.services, case_id=incident.id, csrf=csrf_token) }}{% endif %}
       </details>

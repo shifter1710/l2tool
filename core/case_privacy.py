@@ -13,7 +13,7 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
-from core import case_call_history, case_logs, case_materials, incident_store
+from core import case_call_history, case_logs, case_materials, incident_store, privacy_worker
 
 _MAX_BYTES = 16 * 1024 * 1024
 _SLOTS = threading.BoundedSemaphore(2)
@@ -69,7 +69,7 @@ def _csv_as_json(text):
 # A pasted table may be stored as text or as a legacy check excerpt. Never
 # scan credential values independently of their column headers. Reject mixed
 # log/table fragments and ambiguous headers rather than guessing a delimiter.
-_COLUMN = re.compile(r"[\w .-]+")
+_COLUMN = re.compile(r"[\w .-]+|@timestamp")
 _SENSITIVE_COLUMN = re.compile(
     r"(?i)password|passwd|pwd|token|secret|credential|cookie|jwt|auth|key|пароль|токен"
 )
@@ -275,6 +275,7 @@ def _verify(fields):
         raise ValueError
     if any(not isinstance(item, str) or not item.strip() for item in result):
         raise ValueError
+    privacy_worker.require_no_client_ids(fields, result)
     return result
 
 
@@ -371,6 +372,7 @@ def export_history(path, case_id, expected=None, *, selected=None):
             checked = _run_worker(payload)
             if not isinstance(checked, str) or not checked.strip():
                 raise ValueError
+            privacy_worker.require_no_client_ids((record[3] for record in records), [checked])
             if version != conn.execute("PRAGMA data_version").fetchone()[0]:
                 raise StaleExport
             signature.update(_json([payload, checked]).encode())

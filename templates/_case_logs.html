@@ -1,7 +1,7 @@
 {% macro quick_log(source, import_id=none, call_index=none, source_link='') %}
-  <a class="case-log-add-link" href="#case-log-input" data-case-log-add
+  <a class="case-log-add-link" aria-label="Добавить лог · {{ source }}" href="#case-log-input" data-case-log-add
      data-source="{{ source }}" data-source-link="{{ source_link }}"
-     {% if import_id is not none and call_index is not none %}data-call-ref="{{ import_id }}:{{ call_index }}"{% endif %}>Добавить лог</a>
+     {% if import_id is not none and call_index is not none %}data-call-ref="{{ import_id }}:{{ call_index }}"{% endif %}>+ Лог</a>
 {% endmacro %}
 
 {% macro binding(current, calls) %}
@@ -68,6 +68,40 @@
       <p class="case-log-hint">{{ "К этому звонку пока нет привязанных логов." if active_call_ref else "В кейсе пока нет логов." }}</p>
     {% endif %}
     {% if visible_logs %}
+      <script src="{{ url_for('static', path='case-timeline.js') }}?v={{ asset_version }}" defer></script>
+      <div data-timeline hidden>
+        <div class="timeline-toolbar">
+          <button type="button" class="secondary-button" data-timeline-close>← К списку логов</button>
+          <strong>Хронология</strong>
+          <span class="timeline-raw">Без обезличивания</span>
+        </div>
+        <div class="timeline-toolbar">
+          <label>Поиск в событиях<input type="search" data-timeline-search placeholder="Текст, время или UUID" autocomplete="off"></label>
+          <label>Источник<select data-timeline-source></select></label>
+          <label hidden>Часовой пояс выгрузки
+            <select data-timeline-offset autocomplete="off">
+              <option value="">Не выбран</option>
+            </select>
+          </label>
+        </div>
+        <p data-timeline-status role="status"></p>
+        <p data-timeline-clock></p>
+        <div data-timeline-scroll tabindex="0" role="region" aria-label="События логов">
+          <table>
+            <thead>
+              <tr><th scope="col">Время</th><th scope="col">Источник</th><th scope="col">Операция</th><th scope="col">Событие</th></tr>
+            </thead>
+            <tbody data-timeline-events></tbody>
+          </table>
+        </div>
+        <div class="case-log-pages" hidden data-timeline-pages>
+          <button type="button" class="secondary-button" data-timeline-prev>Назад</button>
+          <button type="button" class="secondary-button" data-timeline-next>Дальше</button>
+        </div>
+      </div>
+    {% endif %}
+    <div data-timeline-files>
+    {% if visible_logs %}
       <div class="case-log-filter" data-log-controls hidden>
         <label>Поиск по списку логов
           <input type="search" data-log-list-search placeholder="Источник, имя или заметка">
@@ -78,17 +112,18 @@
             {% for source in sources %}<option value="{{ source }}">{{ source }}</option>{% endfor %}
           </select>
         </label>
+        <button type="button" class="secondary-button" data-timeline-open hidden>Хронология · оригиналы</button>
         <button type="button" class="secondary-button" data-log-filter-clear hidden>Сбросить фильтры</button>
         <p data-log-filter-empty hidden role="status">Логов по выбранным фильтрам нет.</p>
       </div>
     {% endif %}
-    {% for item in visible_logs %}
+    {% for item in visible_logs|reverse %}
       {% set failed_binding = input.get('binding_id')|string == item.id|string %}
       <details class="incident-row case-log-item" id="case-log-{{ item.id }}" data-log-item data-source="{{ item.source }}" data-search-text="{{ [item.source, item.filename, item.caption, item.note]|join(' ') }}"{% if failed_binding %} open{% endif %}>
         <summary>
           <strong>{{ item.source or 'Весь инцидент' }}</strong>
           <span>{{ item.call_label or '' }}</span>
-          <span>{{ item.filename or item.caption or 'Текстовый фрагмент' }}</span>
+          <span data-log-label>{{ item.filename or item.caption or 'Текстовый фрагмент' }}</span>
           <span class="case-log-count">{{ item.byte_length }} Б</span>
         </summary>
         <p class="case-log-note">{{ item.note or '' }}</p>
@@ -149,5 +184,6 @@
         </details>
       </details>
     {% endfor %}
+    </div>
   </section>
 {% endif %}

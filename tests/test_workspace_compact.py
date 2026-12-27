@@ -1,0 +1,42 @@
+import re
+
+import webapp
+from tests.test_incident_web import LocalClient, hidden, submit
+
+
+def test_single_current_result_and_archived_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(webapp, "INCIDENT_DB", tmp_path / "cases.db")
+    client = LocalClient()
+    draft = submit(client, override_msisdn="79991234567")
+    payload = hidden(draft, "csrf_token", "draft", "signature", "inc")
+    link = client.post("/incidents/save", data=payload).headers["location"]
+    page = client.get(link)
+    assert page.text.count('<h1>Инцидент INC000123') == 1
+    assert page.text.count('id="ticket-form"') == 1
+    assert 'class="diagnosis-source"' not in page.text
+    assert 'case-workspace--empty' in page.text
+    assert re.search(r'data-copy-value="[0-9a-f]{16}"', page.text)
+    assert 'class="service-list ' not in page.text.split('class="case-workspace')[0]
+    assert 'data-case-log-add' in page.text
+    assert 'data-copy-link="' in page.text
+    assert re.search(r'<small>\d{2}\.\d{2}\.\d{4} .* UTC\+00:00</small>', page.text)
+
+    edit = hidden(page, "incident_key", "operation_id")
+    assert submit(client, window="90", **edit).status_code == 303
+    updated = client.get(link).text
+    header = updated.split('class="case-workspace')[0]
+    assert header.count('class="service-list ') == 1
+    assert '<dt>Окно поиска</dt><dd>60 мин</dd>' in header
+    assert '<dt>Окно поиска</dt><dd>90 мин</dd>' in updated
+
+
+def test_legacy_run_keeps_escaped_facts_and_offset():
+    header = webapp.templates.env.get_template("_incident_header.html")
+    page = header.render(
+        incident={"id": "test", "runs": [
+            {"recorded_at": "2026-09-10T12:15:00+05:00", "facts": "<старый снимок>"}
+        ]},
+        call_context={}, products=[],
+    )
+    assert "<pre>&lt;старый снимок&gt;</pre>" in page
+    assert "10.09.2026 12:15:00 UTC+05:00" in page

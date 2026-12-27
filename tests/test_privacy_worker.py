@@ -169,3 +169,22 @@ def test_named_national_phone_and_earlier_references(pipeline):
 def test_unresolved_named_phone_blocks_whole_case(pipeline, value):
     result = run(pipeline, ["safe", '{"phone_number":' + value + "}"])
     assert result.returncode and not result.stdout and not result.stderr
+
+
+def test_hash_aliases_across_fields(pipeline):
+    fields = [
+        "note AA79990000001AAA 0123456789abcdef",
+        'Номер клиента: 70000000001 · aa79990000001aaa',
+        '{"auth":{"msisdn":"0123456789ABCDEF"}}',
+        '{"auth.msisdn":"aa79990000001aaa","operation_id":"fetch"}',
+        '{"msisdn":1234567890123456}',
+    ]
+    result = run(pipeline, fields)
+    assert result.returncode == 0
+    note, summary, nested, flat, numeric = json.loads(result.stdout)
+    assert note == "note [USER_ID_1] [USER_ID_2]"
+    assert summary == "Номер клиента: [PHONE_1] · [USER_ID_1]"
+    # SLP protects the entire auth object as a secret, including nested fields.
+    assert json.loads(nested)["auth"] == "[REDACTED]"
+    assert json.loads(flat) == {"auth.msisdn": "[USER_ID_1]", "operation_id": "fetch"}
+    assert json.loads(numeric)["msisdn"] == "[USER_ID_3]"

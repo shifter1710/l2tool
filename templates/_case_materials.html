@@ -6,7 +6,7 @@
 
 {% macro quick_check(case_id, csrf_token, source, link, import_id=None, search_window='') %}
   <details class="case-quick-check">
-    <summary>Добавить проверку</summary>
+    <summary>Проверка</summary>
     <form method="post" action="/incidents/{{ case_id|urlencode }}/check#case-materials">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="source" value="{{ source }}">

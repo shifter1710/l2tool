@@ -137,13 +137,25 @@ templates = Jinja2Templates(directory=ROOT_DIR / "templates")
 
 
 def _asset_version():
-    """Версия стилей из mtime файла: меняется при каждом обновлении CSS."""
+    """Версия стилей и скриптов интерфейса."""
     try:
-        return str(int((ROOT_DIR / "static" / "styles.css").stat().st_mtime_ns))
+        assets = (ROOT_DIR / "static").glob("*")
+        return str(max(p.stat().st_mtime_ns for p in assets if p.suffix in {".js", ".css"}))
     except OSError:
         return "1"
 
 
+def run_time(value):
+    try:
+        recorded = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return value
+    offset = recorded.strftime("%z")
+    zone = f" UTC{offset[:3]}:{offset[3:]}" if offset else ""
+    return recorded.strftime("%d.%m.%Y %H:%M:%S") + zone
+
+
+templates.env.filters["run_time"] = run_time
 templates.env.globals["asset_version"] = _asset_version()
 
 
@@ -642,7 +654,7 @@ def _snapshot_values(snapshot):
             "status_title": snapshot["status"],
             "status": snapshot["status_code"],
             "services": _safe_links(snapshot["services"]),
-            "fields": snapshot["fields"],
+            "fields": snapshot.get("fields", []),
             "warnings": snapshot["warnings"],
         },
         "effective_ticket_text": build_corrected_text(form["ticket_text"], form["corrections"]),
@@ -793,7 +805,7 @@ def render_case(request, incident, *, status_code=200, **values):
     return render_index(
         request, incident=incident, incident_key=incident["id"], operation_id=secrets.token_hex(16),
         status_code=status_code, call_context=call_context, call_imports=call_imports,
-        case_windows=case_windows, case_timezone=case_timezone,
+        case_windows=case_windows, case_timezone=case_timezone, latest_run=latest,
         material_call_uuids=material_call_uuids,
         active_call_ref=active_call["ref"] if active_call else "", active_call=active_call,
         hints_configured=case_hints.settings() is not None,

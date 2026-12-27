@@ -22,12 +22,59 @@ _UNSUPPORTED = re.compile(
 )
 _CASE_NUMBER = re.compile(r"(?i)\bINC[- ]?\d+\b")
 _PHONE_HASH = re.compile(r"(?i)(\[PHONE_\d+\]\s*·\s*)[0-9a-f]{16}\b")
+# OpenSearch uses both flat "auth.msisdn" columns and nested JSON fields.
+_MSISDN = r"""\bmsisdn(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?"""
+_HASH_FIELD = re.compile(r"(?i)(?:" + _MSISDN + r"|·\s*)([a-f0-9]{16})(?![a-f0-9])")
+_HASH_TOKEN = re.compile(r"(?i)(?<![a-f0-9])[a-f0-9]{16}(?![a-f0-9])")
+_HASH_WINDOW = re.compile(r"(?i)(?=([a-f0-9]{16}))")
+_CLIENT_NUMBER = re.compile(
+    r"(?i)(?:" + _MSISDN + r"|(?=[+78]\d{10,11}\s*·))\+?[78](\d{10})\b"
+)
 _PHONE_FIELD = re.compile(r"phone[ _.-]?number", re.I)
 _PHONE_ASSIGNMENT = re.compile(r"""(?i)\bphone[ _.-]?number\b(?:\\?["'])?\s*[:=]""")
 _KNOWN_PHONE = re.compile(
     r"(?<![0-9])(?:\+?[78][ -]?)?\(?[0-9]{3}\)?[ -]?[0-9]{3}[ -]?[0-9]{2}[ -]?[0-9]{2}(?![0-9])"
 )
 _TOKEN = re.compile(r"\b[\w-]+\b")
+
+
+def _client_ids(fields):
+    hashes, numbers = {}, set()
+    for field in fields:
+        for match in _HASH_FIELD.finditer(field):
+            key = match[1].lower()
+            if key not in hashes:
+                hashes[key] = None
+        numbers.update(_CLIENT_NUMBER.findall(field))
+    return hashes, numbers
+
+
+def require_no_client_ids(fields, outputs):
+    # Also run in the calling process, independently of the worker verdict.
+    hashes, numbers = _client_ids(fields)
+    for text in outputs:
+        if hashes and any(m[1].lower() in hashes for m in _HASH_WINDOW.finditer(text)):
+            raise ValueError
+        if numbers and any(
+            re.sub(r"[^0-9]", "", m[0])[-10:] in numbers for m in _KNOWN_PHONE.finditer(text)
+        ):
+            raise ValueError
+
+
+def _mask_hashes(record, hashes):
+    # Replace before SLP can mistake a digit sequence inside the hash for a phone.
+    def replace(match):
+        return hashes.get(match[0].lower(), match[0])
+
+    if record.startswith(("{", "[")) and _has_numeric_hash(record, hashes):
+        # A numeric JSON value needs quotes when replaced with a pseudonym.
+        record = json.dumps(json.loads(record, parse_int=lambda v: hashes.get(v, int(v))),
+                            ensure_ascii=False, allow_nan=False)
+    return _HASH_TOKEN.sub(replace, record)
+
+
+def _has_numeric_hash(record, hashes):
+    return any(m[0].isdigit() and m[0] in hashes for m in _HASH_TOKEN.finditer(record))
 
 
 def _number(value):
@@ -235,7 +282,14 @@ def checked(fields, export=None):
             raise ValueError
     phones = set()
     prepared = [_records(field, phones) for field in fields]
-    results = [_redact(records, context, redact_text, phones) for records in prepared]
+    hashes, _ = _client_ids(line for records in prepared for line in records)
+    for key in hashes:
+        hashes[key] = context.pseudonym("USER_ID", key)
+    results = []
+    for records in prepared:
+        if hashes:
+            records = [_mask_hashes(line, hashes) for line in records]
+        results.append(_redact(records, context, redact_text, phones))
     # Resolve bare references even if the typed value occurred later.
     if aliases:
         results = [_TOKEN.sub(lambda m: aliases.get(m[0], m[0]), text) for text in results]
@@ -245,6 +299,7 @@ def checked(fields, export=None):
                 included=export.get("included"), excluded=export.get("excluded", 0))
         if export else "\n".join(results)
     )
+    require_no_client_ids((line for records in prepared for line in records), [*results, report])
     lines = [
         InputLine(line, "[SOURCE_FILE_SET]", index, index)
         for index, line in enumerate(report.splitlines(), 1)
