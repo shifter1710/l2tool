@@ -46,7 +46,7 @@
   </div>
 {% endmacro %}
 
-{% macro parsed_list(fields, facts="") %}
+{% macro parsed_list(fields, facts="", future_call=false) %}
   <dl class="parsed-list">
     {% for field in fields %}
       <div {% if field.unmatched %}class="client-unmatched"{% endif %}>
@@ -66,6 +66,9 @@
           {% else %}<span>{{ field.value }}</span>{% endif %}
           {% if field.is_client %}<span class="client-badge">Клиент</span>{% endif %}
           {% if field.utc_offset %}<span class="timezone-badge">{{ field.utc_offset }}</span>{% endif %}
+          {% if future_call and field.label == "Дата и время" %}
+            <span class="warning-list" role="status">Время звонка в будущем. Проверьте год, время и часовой пояс.</span>
+          {% endif %}
         </dd>
       </div>
     {% endfor %}
@@ -110,7 +113,7 @@
           </button>
         </div>
         <pre id="case-summary-text" hidden>{{ result.case_summary_text }}</pre>
-        {% if result.fields %}{{ parsed_list(result.fields, result.case_summary_text) }}{% else %}<pre>{{ result.case_summary_text }}</pre>{% endif %}
+        {% if result.fields %}{{ parsed_list(result.fields, result.case_summary_text, result.future_call) }}{% else %}<pre>{{ result.case_summary_text }}</pre>{% endif %}
 
         {% if result.warnings %}
           <div class="warning-list">

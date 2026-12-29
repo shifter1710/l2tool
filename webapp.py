@@ -13,7 +13,7 @@ import sqlite3
 import tempfile
 import threading
 import webbrowser
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -38,6 +38,7 @@ from core import (
     incident_store,
     reference_codes,
     runbook,
+    time_windows,
 )
 from core.case_calls_routes import register_case_calls
 from core.case_summary import (
@@ -422,6 +423,37 @@ def service_platforms():
     return platforms
 
 
+def _future_call(values, zone, *, now=None):
+    if not values or not zone:
+        return False
+    try:
+        tz = ZoneInfo(zone)
+    except (TypeError, ValueError, ZoneInfoNotFoundError):
+        return False
+    current = now or datetime.now(timezone.utc)
+    for value in values:
+        local = value if value.tzinfo else value.replace(tzinfo=tz)
+        if local.astimezone(timezone.utc) > current:
+            return True
+    return False
+
+
+def _saved_future_call(snapshot):
+    # Old snapshots keep the actual times in fields. Search bounds include padding.
+    context = snapshot.get("context") or {}
+    if context.get("event_bounds") == []:
+        return False  # Missing time or fallback date.
+    values = []
+    for field in snapshot.get("fields") or []:
+        if field.get("label") == "Дата и время":
+            for part in re.split(", | — ", str(field.get("value"))):
+                try:
+                    values.append(datetime.strptime(part, "%d.%m.%Y %H:%M:%S"))
+                except ValueError:
+                    continue
+    return _future_call(values, context.get("tz"))
+
+
 def result_view(result: RunResult, title, product=None):
     warnings = []
     for message in result.warnings:
@@ -433,7 +465,11 @@ def result_view(result: RunResult, title, product=None):
 
     ctx = result.ctx
     platforms = service_platforms()
+    times = ctx.get("event_time_range") or time_windows.event_datetimes(ctx)
     return {
+        "future_call": ctx.get("event_date_source") not in (
+            "fallback_yesterday", "ticket_submitted_at"
+        ) and _future_call(times, ctx.get("tz")),
         "title": title,
         "status": result.status,
         "status_title": {
@@ -649,6 +685,7 @@ def _snapshot_values(snapshot):
         "diagnosis_windows": windows,
         "diagnosis_timezone": timezone_name,
         "result": {
+            "future_call": _saved_future_call(snapshot),
             "title": snapshot["title"],
             "case_summary_text": snapshot["facts"],
             "status_title": snapshot["status"],

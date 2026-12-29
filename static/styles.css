@@ -593,6 +593,7 @@ details[open] > summary .chevron { transform: rotate(180deg); }
 .client-unmatched { background: color-mix(in srgb, var(--warning-fg) 8%, transparent); }
 .warning-list { margin-top: var(--space-3); padding: var(--space-3); border: 1px solid var(--warning-border); border-radius: var(--radius-md); color: var(--warning-fg); background: var(--warning-bg); }
 .warning-list p { margin: var(--space-1) 0; font-size: var(--text-xs); line-height: 1.45; }
+.parsed-list dd > .warning-list { flex-basis: 100%; margin-top: 0; padding: var(--space-2); font-family: var(--font-sans); }
 
 .reference-panel { margin-top: var(--space-3); }
 .reference-hints { margin: 0; padding: 0; list-style: none; }
